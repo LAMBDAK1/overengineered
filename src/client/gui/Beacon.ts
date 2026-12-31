@@ -1,7 +1,8 @@
-import { Players, ReplicatedStorage, RunService, Workspace } from "@rbxts/services";
+import { ReplicatedStorage, RunService } from "@rbxts/services";
 import { Interface } from "engine/client/gui/Interface";
 import { Component } from "engine/shared/component/Component";
 import { InstanceComponent } from "engine/shared/component/InstanceComponent";
+import { PerspectiveService } from "shared/PerspectiveService";
 import { PartUtils } from "shared/utils/PartUtils";
 import { VectorUtils } from "shared/utils/VectorUtils";
 
@@ -10,15 +11,22 @@ const rendering = new Set<ManualBeacon>();
 let renderConnection: RBXScriptConnection | undefined;
 
 const renderAll = () => {
-	const character = Players.LocalPlayer.Character;
-	if (!character) return;
-
-	const from = character.GetPivot().Position;
 	let camera: Camera | undefined;
+	let from: Vector3;
+	if (ManualBeacon.measureFromCamera) {
+		camera = PerspectiveService.camera()!;
+		from = camera.CFrame.Position;
+	} else {
+		const position = PerspectiveService.characterPosition();
+		if (!position) return;
+
+		from = position;
+	}
+
 	let screenSize: Vector2 | undefined;
 	// resolved lazily: a frame where every beacon is fully transparent reads no camera at all, as before
 	const view = () => {
-		camera ??= Workspace.CurrentCamera!;
+		camera ??= PerspectiveService.camera()!;
 		screenSize ??= camera.ViewportSize;
 		return $tuple(camera, screenSize);
 	};
@@ -29,12 +37,15 @@ const renderAll = () => {
  * Beacon with a public position setter
  */
 export class ManualBeacon extends Component {
+	/** Distances are measured from the camera instead of the character */
+	static measureFromCamera = false;
+
 	readonly billboard;
 	showUpDistance = 30;
 
 	position = Vector3.zero;
-	/** Read each frame before rendering, for a beacon that follows an instance */
-	source?: PVInstance;
+	/** Read each frame before rendering, for a beacon that follows something; it hides while this gives nothing */
+	source?: () => Vector3 | undefined;
 
 	// last values written, so an unchanged frame writes nothing; nothing else writes these properties
 	private shownTransparency?: number;
@@ -56,6 +67,7 @@ export class ManualBeacon extends Component {
 		this.billboard.Parent = Interface.getUnscaled();
 		this.billboard.Title.Text = name;
 		this.onEnabledStateChange((enabled) => (this.billboard.Visible = enabled), true);
+		this.onDestroy(() => this.billboard.Destroy());
 
 		this.onEnable(() => {
 			rendering.add(this);
@@ -72,6 +84,12 @@ export class ManualBeacon extends Component {
 		this.onDestroy(stop);
 	}
 
+	setColor(color: Color3) {
+		this.billboard.Title.TextColor3 = color;
+		this.billboard.ImageLabel.ImageColor3 = color;
+		this.billboard.Distance.TextColor3 = color;
+	}
+
 	private setTransparency(transparency: number) {
 		if (transparency === this.shownTransparency) return;
 
@@ -82,7 +100,11 @@ export class ManualBeacon extends Component {
 	}
 
 	render(from: Vector3, view: () => LuaTuple<[Camera, Vector2]>) {
-		if (this.source) this.position = this.source.GetPivot().Position;
+		if (this.source) {
+			const position = this.source();
+			if (!position) return this.setTransparency(1);
+			this.position = position;
+		}
 
 		const distance = this.position.sub(from).Magnitude;
 		if (!distance) return;
@@ -155,6 +177,6 @@ export class Beacon extends InstanceComponent<PVInstance> {
 		super(part);
 
 		const beacon = this.parent(new ManualBeacon(name));
-		beacon.source = part;
+		beacon.source = () => part.GetPivot().Position;
 	}
 }

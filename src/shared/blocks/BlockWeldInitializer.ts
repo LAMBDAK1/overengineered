@@ -6,6 +6,7 @@ import type { BlockWeldRegions } from "shared/blocks/Block";
 import type { AutoWeldColliderBlockShape } from "shared/blocks/BlockCreation";
 
 const folderName = "BlocksWeldModels";
+const v46FolderName = "WeldRegionsV46";
 if (RunService.IsServer()) {
 	Element.create("Folder", { Name: folderName, Parent: ReplicatedAssets.assets });
 }
@@ -18,7 +19,7 @@ export namespace BlockWeldInitializer {
 	function region(center: Vector3, size: Vector3) {
 		return new Region3(center.sub(size.div(2)), center.add(size.div(2)));
 	}
-	function setColliderProperties(collider: BasePart) {
+	export function setColliderProperties(collider: BasePart) {
 		collider.Transparency = 1;
 		collider.Material = Enum.Material.Plastic;
 		collider.Anchored = true;
@@ -95,12 +96,12 @@ export namespace BlockWeldInitializer {
 
 			setColliderProperties(part);
 		}
+		// PlotWelder keeps the borders of these when the block is scaled up, but leaves a hand-made folder's alone
+		parent.SetAttribute("automatic", true);
 
 		$log(`Adding automatic weld region to ${model.Name}`);
 	}
-	function tryCreateWeldsFromFolder(block: BlockModel, parent: Model): boolean {
-		const weldFolderName = "WeldRegions";
-
+	function tryCreateWeldsFromFolder(block: BlockModel, parent: Model, weldFolderName = "WeldRegions"): boolean {
 		const folder = block.FindFirstChild(weldFolderName);
 		if (!folder) return false;
 
@@ -149,5 +150,21 @@ export namespace BlockWeldInitializer {
 		}
 
 		return createBlockWeldColliders(block.id, model, autoWeldShape);
+	}
+
+	/** @server The asset's `WeldRegionsV46` folder, the regions it had before they were changed in save version 47 */
+	export function initializeV46(block: { readonly id: string }, model: BlockModel): BlockWeldRegions | undefined {
+		if (!model.FindFirstChild(v46FolderName)) return;
+
+		const weldParent = new Instance("Model");
+		weldParent.WorldPivot = model.GetPivot();
+		weldParent.Name = `${block.id}_v46`;
+		weldParent.Parent = folder;
+		if (!tryCreateWeldsFromFolder(model, weldParent, v46FolderName)) {
+			weldParent.Destroy();
+			return;
+		}
+
+		return weldParent;
 	}
 }

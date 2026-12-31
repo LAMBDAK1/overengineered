@@ -9,12 +9,14 @@ import { InputController } from "engine/client/InputController";
 import { Keybinds } from "engine/client/Keybinds";
 import { Component } from "engine/shared/component/Component";
 import { ObservableCollectionSet } from "engine/shared/event/ObservableCollection";
+import { BuildingManager } from "shared/building/BuildingManager";
 import { Colors } from "shared/Colors";
 import type { MainScreenLayout } from "client/gui/MainScreenLayout";
 import type { PopupController } from "client/gui/PopupController";
 import type { Tooltip } from "client/gui/static/TooltipsControl";
 import type { BuildingMode } from "client/modes/build/BuildingMode";
 import type { ClientBuilding } from "client/modes/build/ClientBuilding";
+import type { KeybindDefinition } from "engine/client/Keybinds";
 
 namespace Scene {
 	@injectable
@@ -28,7 +30,7 @@ namespace Scene {
 
 			this.parent(mainScreen.right.pushImage("rbxassetid://12539349041")) //
 				.with((c) => (c.instance.BackgroundColor3 = Color3.fromRGB(52, 17, 17)))
-				.addButtonAction(() => tool.deleteHighlightedBlocks())
+				.subscribeToAction(tool.deleteSelectedAction)
 				.subscribeVisibilityFrom({
 					main: this.enabledState,
 					hasSelectedBlocks: this.event.addObservable(
@@ -43,17 +45,21 @@ namespace Scene {
 }
 
 const clearPlotKey = Keybinds.registerDefinition("delete_clearPlot", ["Delete Tool", "Clear Plot"], [["ButtonY"]]);
+const deleteSelectedKey = Keybinds.registerDefinition("delete_selected", ["Delete Tool", "Delete selected"], []);
+const selectKeybind = Keybinds.registerDefinition("delete_select", ["Delete Tool", "Equip"], []);
 
 @injectable
 export class DeleteTool extends ToolBase {
 	readonly highlightedBlocks = new ObservableCollectionSet<BlockModel>();
 	readonly clearPlotAction: Action;
+	readonly deleteSelectedAction = this.parent(new Action(() => this.deleteHighlightedBlocks()));
 
 	constructor(
 		@inject mode: BuildingMode,
 		@inject keybinds: Keybinds,
 		@inject private readonly clientBuilding: ClientBuilding,
 		@inject popupController: PopupController,
+		@inject private readonly blockList: BlockList,
 		@inject di: DIContainer,
 	) {
 		super(mode);
@@ -70,6 +76,7 @@ export class DeleteTool extends ToolBase {
 			}),
 		);
 		this.clearPlotAction.initKeybind(keybinds.fromDefinition(clearPlotKey));
+		this.deleteSelectedAction.initKeybind(keybinds.fromDefinition(deleteSelectedKey));
 		this.event.subscribeObservable(
 			mode.targetPlot,
 			(plot) => {
@@ -99,14 +106,10 @@ export class DeleteTool extends ToolBase {
 		};
 		const stuff = this.parent(new MultiBlockSelector(mode.targetPlot, undefined, keybinds));
 		stuff.submit.Connect(fireSelected);
-
-		this.event.onPrepareGamepad((eh, ih) => {
-			ih.onKeyDown("ButtonY", () => this.clearPlotAction.execute());
-		});
 	}
 
 	supportsMirror() {
-		return false;
+		return true;
 	}
 
 	deleteHighlightedBlocks() {
@@ -123,7 +126,14 @@ export class DeleteTool extends ToolBase {
 			return;
 		}
 
-		const response = await this.clientBuilding.deleteOperation.execute({ plot: this.targetPlot.get(), blocks });
+		const plot = this.targetPlot.get();
+		const response = await this.clientBuilding.deleteOperation.execute({
+			plot,
+			blocks:
+				blocks === "all"
+					? "all"
+					: BuildingManager.withMirrorTwins(plot, blocks, this.mirrorMode.get(), this.blockList),
+		});
 		if (response.success) {
 			task.wait();
 
@@ -136,6 +146,9 @@ export class DeleteTool extends ToolBase {
 	}
 	getDisplayName(): string {
 		return "Deleting";
+	}
+	getSelectKeybind(): KeybindDefinition {
+		return selectKeybind;
 	}
 
 	getImageID(): string {

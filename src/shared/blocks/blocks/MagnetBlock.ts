@@ -175,11 +175,40 @@ class Logic extends InstanceBlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Polarity");
+	{
+		article.addHeader("Attract and repel");
+		article.addBody(
+			"Magnets only act on other magnets of yours. Two magnets with different polarity pull together, and two with the same polarity push apart.",
+		);
+		article.addBody(
+			"<b>Invert polarity</b> switches the magnet's polarity. The magnet turns red with it off and blue with it on.",
+		);
+		article.addBody(
+			"Magnets rigidly connected to each other, with no hinge or other moving joint between them, do not act on each other.",
+		);
+	}
+	article.addPage("Strength and range");
+	{
+		article.addHeader("Strength");
+		article.addBody(
+			"The <b>Strength</b> of both magnets is added together. The force is strongest up close and weakens with distance. Scaling a magnet up multiplies its <b>Strength</b> by its volume.",
+		);
+		article.addBody("If either magnet has a <b>Strength</b> of 0, the two do not act on each other at all.");
+		article.addHeader("Range");
+		article.addBody(
+			"Two magnets act on each other only within a set range. The range is 10 studs, multiplied by the <b>Distance multiplier</b> of each magnet. For example, with multipliers of 2 and 3, the range is 60 studs.",
+		);
+	}
+});
+
 export const MagnetBlock = {
 	...BlockCreation.defaults,
 	id: "magnet",
 	displayName: "Magnet",
-	description: "Block that attracts to different polarity magnets, repels from same. Only for your blocks, though",
+	description: "Attracts opposite magnets and repels same ones. Your own blocks only",
+	page,
 
 	search: {
 		partialAliases: ["attractor"],

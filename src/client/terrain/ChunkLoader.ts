@@ -1,7 +1,8 @@
-import { RunService, Workspace } from "@rbxts/services";
+import { RunService } from "@rbxts/services";
 import { Component } from "engine/shared/component/Component";
 import { Objects } from "engine/shared/fixes/Objects";
 import { GameDefinitions } from "shared/data/GameDefinitions";
+import { PerspectiveService } from "shared/PerspectiveService";
 
 /** Generates terrain height */
 export interface ChunkGenerator {
@@ -11,6 +12,8 @@ export interface ChunkGenerator {
 export interface ChunkRenderer<T = defined> {
 	readonly chunkSize: number;
 	readonly loadDistanceMultiplier?: number;
+	/** Forward loading leaves the chunks behind the camera in place until they are out of range */
+	readonly keepBehind?: boolean;
 
 	renderChunk(chunkX: number, chunkZ: number): T | undefined;
 	destroyChunk(chunkX: number, chunkZ: number, chunk: T): void;
@@ -27,6 +30,9 @@ export class ChunkLoader<T = defined> extends Component {
 	private static readonly unloadFrameBudget = 0.002;
 	/** Minimum destroyed per frame before the time budget is consulted, so the fill loop can't outpace the sweep and leak Instances. */
 	private static readonly unloadMinPerFrame = 8;
+
+	/** Loads around this point instead of the camera's focus while set */
+	static center: Vector3 | undefined;
 
 	private loadedChunks: Record<number, Record<number, { chunk?: T; loading?: true }>> = {};
 	private radiusLoaded = 0;
@@ -95,8 +101,9 @@ export class ChunkLoader<T = defined> extends Component {
 	setForwardLoading(forwardLoading: boolean) {
 		this.forwardLoading = forwardLoading;
 	}
-	/** Enable/disable the distance-based unload sweep. Off leaves already-generated chunks in place. */
+	/** Enable/disable unloading by distance and by height. Off leaves already-generated chunks in place. */
 	setCulling(culling: boolean) {
+		if (culling && !this.culling) this.unloadPending = true;
 		this.culling = culling;
 	}
 
@@ -123,11 +130,11 @@ export class ChunkLoader<T = defined> extends Component {
 			task.wait();
 			if (this.isDestroyed()) return;
 			if (!this.isEnabled()) continue;
-			const camera = Workspace.CurrentCamera;
-			if (!camera) continue;
+			const view = PerspectiveService.cameraCFrame();
+			if (!view) continue;
 
 			if (this.forwardLoading) {
-				const look = camera.CFrame.LookVector;
+				const look = view.LookVector;
 				const horiz = math.sqrt(look.X * look.X + look.Z * look.Z);
 				if (horiz > 0.0001) {
 					this.frontX = look.X / horiz;
@@ -136,24 +143,26 @@ export class ChunkLoader<T = defined> extends Component {
 			}
 
 			if (this.isTooHigh()) {
-				for (const [x, c] of pairs(this.loadedChunks)) {
-					for (const [y] of pairs(c)) {
-						this.unloadChunk(x, y);
-					}
+				if (this.culling) {
+					for (const [x, c] of pairs(this.loadedChunks)) {
+						for (const [y] of pairs(c)) {
+							this.unloadChunk(x, y);
+						}
 
-					task.wait();
+						task.wait();
+					}
 				}
 
 				do {
 					task.wait();
 				} while (this.isTooHigh());
 
-				// Everything above was just unloaded, so rebuild from ring 0; otherwise the radius still reads "filled" and nothing reloads.
+				// What was unloaded above is rebuilt from ring 0; otherwise the radius still reads "filled" and nothing reloads.
 				beginFill();
 				continue;
 			}
 
-			let pos = Workspace.CurrentCamera?.Focus?.Position ?? Vector3.zero;
+			let pos = ChunkLoader.center ?? PerspectiveService.cameraFocus() ?? Vector3.zero;
 			if (pos.X !== pos.X || pos.Y !== pos.Y || pos.Z !== pos.Z) {
 				// nan
 				pos = Vector3.zero;
@@ -261,8 +270,15 @@ export class ChunkLoader<T = defined> extends Component {
 
 		return true;
 	}
+	private shouldBeKept(chunkX: number, chunkZ: number, centerX: number, centerZ: number) {
+		if (!this.chunkRenderer.keepBehind) return this.shouldBeLoaded(chunkX, chunkZ, centerX, centerZ);
+
+		const dx = chunkX - centerX;
+		const dz = chunkZ - centerZ;
+		return dx * dx + dz * dz <= this.loadDistancePow;
+	}
 	private isTooHigh() {
-		return Workspace.CurrentCamera && Workspace.CurrentCamera.Focus.Position.Y >= this.maxVisibleHeight;
+		return (PerspectiveService.cameraFocus()?.Y ?? -math.huge) >= this.maxVisibleHeight;
 	}
 
 	/** Returns whether the sweep finished; a partial sweep resumes next frame against the current center. */
@@ -273,9 +289,7 @@ export class ChunkLoader<T = defined> extends Component {
 		for (const [chunkX, data] of pairs(this.loadedChunks)) {
 			for (const [chunkZ, _] of pairs(data)) {
 				if (this.loadedChunks[chunkX]?.[chunkZ]?.loading) continue; // renderChunk yields; the entry blocks a reload
-				if (this.shouldBeLoaded(chunkX, chunkZ, centerX, centerZ)) {
-					continue;
-				}
+				if (this.shouldBeKept(chunkX, chunkZ, centerX, centerZ)) continue;
 
 				this.unloadChunk(chunkX, chunkZ);
 				destroyed++;

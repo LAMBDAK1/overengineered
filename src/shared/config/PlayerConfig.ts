@@ -1,7 +1,6 @@
 import { Colors } from "shared/Colors";
 import { GameDefinitions } from "shared/data/GameDefinitions";
 import { GameEnvironment } from "shared/data/GameEnvironment";
-import { destructibleSpecs } from "shared/environment/Destructibles";
 import { GetUnloadables } from "shared/MapLoadingConfigurator";
 
 declare global {
@@ -12,19 +11,55 @@ declare global {
 	type BeaconsConfiguration = {
 		readonly plot: boolean;
 		readonly players: boolean;
+		readonly fromCamera: boolean;
+	};
+	/** Which readouts ride mode shows under the speedometer */
+	type TelemetryConfiguration = {
+		readonly altitude: boolean;
+		readonly gravity: boolean;
+		readonly position: boolean;
+		readonly time: boolean;
 	};
 	type CameraConfiguration = {
 		readonly improved: boolean;
 		readonly strictFollow: boolean;
 		readonly playerCentered: boolean;
 		readonly fov: number;
+		readonly zoomFov: number;
+		/** Camera turning keeps its speed on screen at any Field of View: unchanged at {@link fov}, slower when zoomed in */
+		readonly fovSensitivity: boolean;
 	};
 	type GraphicsConfiguration = {
 		readonly localShadows: boolean;
 		readonly othersShadows: boolean;
+		readonly propShadows: boolean;
 		readonly othersEffects: boolean;
 		readonly logicEffects: boolean;
+		/** Seconds a Lua Circuit's code may run in one logic tick */
+		readonly luaTimeout: number;
 		readonly vaporCones: boolean;
+		readonly worldShadows: boolean;
+		/** Multiple of the place's own strength, 0 for none */
+		readonly sunRays: number;
+		/** Multiple of the place's own strength, 0 for none */
+		readonly bloom: number;
+		readonly sunGlare: boolean;
+		readonly colorCorrection: boolean;
+		readonly menuBlur: boolean;
+		readonly exhaust: boolean;
+		readonly fire: boolean;
+		readonly explosions: boolean;
+		readonly sparks: boolean;
+		readonly heatGlow: boolean;
+		readonly weaponPulse: boolean;
+		readonly airportLights: boolean;
+		readonly plotLights: boolean;
+		readonly asteroids: boolean;
+		readonly aurora: boolean;
+		readonly halo: boolean;
+		readonly rainbow: boolean;
+		readonly milkyWay: boolean;
+		readonly haze: boolean;
 		readonly camera: CameraConfiguration;
 	};
 	type SearchBehaviourConfiguration = {
@@ -44,6 +79,8 @@ declare global {
 		readonly markerSizeMultiplier: number;
 		readonly wireTransparency: number;
 		readonly wireThicknessMultiplier: number;
+		readonly weldedColor: Color4;
+		readonly unweldedColor: Color4;
 	};
 	type LogicDebugColorConfig = {
 		readonly fontSize: number;
@@ -73,12 +110,30 @@ declare global {
 		readonly operator: Color4;
 		readonly unknown: Color4;
 	};
+	type EditHandlesConfig = {
+		readonly transparency: number;
+		readonly x: Color4;
+		readonly y: Color4;
+		readonly z: Color4;
+	};
+	type PolygonToolVisualsConfig = {
+		readonly pointSize: number;
+		readonly point: Color4;
+		readonly handleTransparency: number;
+		readonly fillTransparency: number;
+	};
 	type VisualsConfiguration = {
 		readonly selection: VisualsSelectionBox;
 		readonly multiSelection: VisualsSelectionBox;
+		readonly editHandles: EditHandlesConfig;
+		readonly polygon: PolygonToolVisualsConfig;
 		readonly wires: WireSelectionConfig;
 		readonly logicDebug: LogicDebugColorConfig;
 		readonly ide: IdeColorConfig;
+		readonly race: {
+			/** Outlines the marker the run goes to next */
+			readonly highlightCheckpoint: boolean;
+		};
 	};
 	type UnitsConfiguration = {
 		readonly targetSpeed: number;
@@ -90,18 +145,34 @@ declare global {
 	type MapUnloadConfiguration = {
 		[k in string]: boolean;
 	};
-	type DestructiblesConfiguration = {
-		[k in string]: boolean;
-	};
 	type TerrainConfiguration = {
 		readonly kind: "Classic" | "Triangle" | "Flat" | "Water" | "Lava" | "Void";
 		readonly generator: "Default" | "Realistic";
 		readonly resolution: number;
 		readonly foliage: boolean;
+		/** How far the map's trees load as full models; "giga" loads all of them */
+		readonly treeQuality: "Off" | "Low" | "Medium" | "High" | "Ultra" | "giga";
 		readonly loadDistance: number;
 		readonly forwardLoading: boolean;
 		readonly culling: boolean;
+		/** Removes far Classic terrain and voxel water, which costs as much as generating it: the removal writes air */
+		readonly cullVoxels: boolean;
 		readonly snowOnly: boolean;
+		/** How much snow falls while {@link snowOnly} is on, as a multiple of the default; 0 stops it */
+		readonly snowfall: number;
+		/** Flake size, as a multiple of the default */
+		readonly snowFlakeSize: number;
+		/** How fast the flakes fall, as a multiple of the default */
+		readonly snowFallSpeed: number;
+		/** How fast the wind blows the flakes sideways, in studs per second */
+		readonly snowWind: number;
+		/** How thick the fog gets while snow falls, as a multiple of the default; 0 for none */
+		readonly snowFog: number;
+		/** Keeps the snow fog under a roof, where the flakes stop */
+		readonly snowFogIndoors: boolean;
+		readonly snowTint: boolean;
+		/** How hard it rains; snow falls in its place while {@link snowOnly} is on */
+		readonly rain: "Off" | "Mist" | "Light" | "Heavy" | "Typhoon";
 		readonly override?: {
 			readonly enabled: boolean;
 			readonly material: Enum.Material["Name"];
@@ -112,8 +183,18 @@ declare global {
 			readonly density: number;
 			readonly cover: number;
 		};
+		readonly fog: {
+			/** Caps the atmosphere's fog distances at {@link visibility} */
+			readonly limit: boolean;
+			readonly visibility: number;
+			/** Replaces the atmosphere's sky-matched fog color with {@link color} */
+			readonly custom: boolean;
+			readonly color: Color4;
+		};
 		readonly water: {
 			readonly enabled: boolean;
+			/** Flat see-through parts at sea level in place of terrain water */
+			readonly simple: boolean;
 			readonly color: Color4;
 			readonly reflectance: number;
 			readonly waveSize: number;
@@ -137,6 +218,16 @@ declare global {
 		readonly simplified_aerodynamics: boolean;
 		readonly advanced_aerodynamics: boolean;
 		readonly windVelocity: Vector3;
+		readonly gust: {
+			/** Off means no gusts at all, synced ones included */
+			readonly enabled: boolean;
+			/** The same drifting gusts as everyone else, instead of the two values below */
+			readonly sync: boolean;
+			/** Peak gust speed in studs per second; 0 for none */
+			readonly strength: number;
+			/** About how many gusts a minute */
+			readonly frequency: number;
+		};
 		readonly impactFire: boolean;
 		readonly impactDestruction: ImpactDestructionConfiguration;
 	};
@@ -151,6 +242,9 @@ declare global {
 		readonly publicParticles: boolean;
 		readonly publicTracers: boolean;
 		readonly publicLasers: boolean;
+		readonly lasers: "Simple" | "Full";
+		readonly publicParachutes: boolean;
+		readonly displays: "None" | "Simple" | "Medium" | "Full";
 		readonly enableProjectiles: boolean;
 		readonly pvp: boolean;
 	};
@@ -158,6 +252,8 @@ declare global {
 		readonly sprintSpeed: number;
 		readonly jumpPower: number;
 		readonly mortality: boolean;
+		readonly despawnOnDeath: boolean;
+		readonly breakOnDeath: boolean;
 		readonly ragdoll: RagdollConfiguration;
 	};
 	type PlotConfiguration = {
@@ -181,11 +277,14 @@ declare global {
 	};
 	type SoundConfiguration = {
 		readonly master: number;
+		/** Silences every sound and the music, leaving the volumes as they are */
+		readonly muted: boolean;
 		readonly volumes: { readonly [address: string]: number };
 		readonly dopplerScale: number;
 		readonly distanceFactor: number;
 		readonly supersonicScaling: boolean;
 		readonly supersonicBooms: boolean;
+		readonly loudWarning: boolean;
 	};
 	type TouchButtonPositionsConfiguration = {
 		readonly [action in string]: {
@@ -207,20 +306,50 @@ declare global {
 		readonly graphing: GraphingConfiguration;
 		readonly uiScale: number;
 		readonly fpsCounter: boolean;
+		readonly chatTips: boolean;
+		/** The game's own chat window in place of Roblox's; only developers can turn it on */
+		readonly customChat: boolean;
+		readonly surveys: boolean;
+		readonly nametags: boolean;
+		/** How see-through blocks outside the open block group are, 1 being invisible */
+		readonly groupFade: number;
 		readonly windowPositions: WindowPositionsConfiguration;
 		readonly touchButtonPositions: TouchButtonPositionsConfiguration;
+		/** The build tools' hotbar order, by BuildingMode's tool keys; empty is the default order */
+		readonly toolOrder: readonly string[];
+		/**
+		 * Block ids starred in the block menu. Unstarring stores false: a settings update is merged into the saved
+		 * table, so it cannot remove a key, and a list would be merged index by index
+		 */
+		readonly favoriteBlocks: { readonly [id in BlockId]?: boolean };
+		/**
+		 * The place on the map picked as a spawn, in world studs; empty until one is picked. Removing it stores a flag,
+		 * as a settings update cannot remove a key
+		 */
+		readonly customSpawn: {
+			readonly x?: number;
+			readonly z?: number;
+			readonly name?: string;
+			readonly removed?: boolean;
+		};
 		readonly syntaxHighlight: boolean;
+		/** The code editor closes brackets and blocks and indents by itself while typing */
+		readonly typingAssists: boolean;
 		readonly unequipClearSelection: boolean;
+		/** The Building tool paints the blocks it places; off, they keep their model's colors and materials */
+		readonly buildPaint: boolean;
 		readonly searchBehaviour: SearchBehaviourConfiguration;
 		readonly beacons: BeaconsConfiguration;
+		readonly telemetry: TelemetryConfiguration;
 		readonly units: UnitsConfiguration;
 	};
 	type EnvironmentConfiguration = {
 		readonly dayCycle: DayCycleConfiguration;
-		readonly destructibles: DestructiblesConfiguration;
 		readonly mapUnload: MapUnloadConfiguration;
 		readonly terrain: TerrainConfiguration;
 		readonly physics: PhysicsConfiguration;
+		/** The suspension test's bumps as the JSON its panel shows; empty for the defaults */
+		readonly suspensionTest: string;
 	};
 
 	namespace PlayerConfigTypes {
@@ -276,7 +405,14 @@ declare global {
 		readonly lastLaunchedVersion?: number;
 		readonly lastJoin?: number;
 		readonly lastSeenLog?: string;
+		/** The id of the last update cutscene the player was shown */
+		readonly lastSeenCutscene?: string;
+		readonly rulesAccepted?: boolean;
 		readonly warnings?: number;
+		/** The update log header (as `lastSeenLog`) of the update the survey last asked about, answered or closed */
+		readonly survey?: string;
+		/** The place version the player last answered the survey on; written only by the server, which allows one */
+		readonly surveyedVersion?: number;
 	};
 
 	type PlayerConfigDefinition = typeof PlayerConfigDefinition;
@@ -297,6 +433,9 @@ export const PlayerConfigDefinition = {
 			publicParticles: true as boolean,
 			publicTracers: true as boolean,
 			publicLasers: true as boolean,
+			lasers: "Full" as "Simple" | "Full",
+			publicParachutes: true as boolean,
+			displays: "Medium" as "None" | "Simple" | "Medium" | "Full",
 			enableProjectiles: true as boolean,
 			pvp: true as boolean,
 		},
@@ -304,9 +443,11 @@ export const PlayerConfigDefinition = {
 	character: {
 		type: "character",
 		config: {
-			sprintSpeed: 60 as number,
+			sprintSpeed: 100 as number,
 			jumpPower: 50 as number,
 			mortality: false as boolean,
+			despawnOnDeath: true as boolean,
+			breakOnDeath: false as boolean,
 			ragdoll: {
 				autoFall: true as boolean,
 				triggerByKey: false as boolean,
@@ -327,7 +468,7 @@ export const PlayerConfigDefinition = {
 	audio: {
 		type: "audio",
 		config: {
-			masterVolume: 70 as number,
+			masterVolume: 50 as number,
 			muted: false as boolean,
 			playMode: "SHUFFLED",
 			volumes: [],
@@ -337,11 +478,13 @@ export const PlayerConfigDefinition = {
 		type: "sound",
 		config: {
 			master: 100 as number,
+			muted: false as boolean,
 			volumes: {},
 			dopplerScale: 1 as number,
 			distanceFactor: GameDefinitions.METERS_TO_STUDS as number,
 			supersonicScaling: true as boolean,
 			supersonicBooms: true as boolean,
+			loudWarning: true as boolean,
 		} as SoundConfiguration,
 	},
 	keybinds: {
@@ -354,10 +497,20 @@ export const PlayerConfigDefinition = {
 			uiScale: 1 as number,
 			// on by default: the counter was unconditional before this became a setting
 			fpsCounter: true as boolean,
+			chatTips: true as boolean,
+			customChat: false as boolean,
+			surveys: true as boolean,
+			nametags: true as boolean,
+			groupFade: 0.8 as number,
 			windowPositions: {} as WindowPositionsConfiguration,
 			touchButtonPositions: {} as TouchButtonPositionsConfiguration,
+			toolOrder: [] as readonly string[],
+			favoriteBlocks: {} as InterfaceConfiguration["favoriteBlocks"],
+			customSpawn: {} as InterfaceConfiguration["customSpawn"],
 			syntaxHighlight: true as boolean,
+			typingAssists: true as boolean,
 			unequipClearSelection: false as boolean,
+			buildPaint: true as boolean,
 			searchBehaviour: {
 				onSubmit: false as boolean,
 				delay: 0 as number,
@@ -365,7 +518,14 @@ export const PlayerConfigDefinition = {
 			},
 			beacons: {
 				plot: true as boolean,
-				players: false as boolean,
+				players: true as boolean,
+				fromCamera: false as boolean,
+			},
+			telemetry: {
+				altitude: true as boolean,
+				gravity: true as boolean,
+				position: true as boolean,
+				time: true as boolean,
 			},
 			units: {
 				targetSpeed: 800 as number,
@@ -386,14 +546,38 @@ export const PlayerConfigDefinition = {
 		config: {
 			localShadows: true as boolean,
 			othersShadows: true as boolean,
+			propShadows: false as boolean,
 			othersEffects: true as boolean,
 			logicEffects: true as boolean,
+			luaTimeout: 1 as number,
 			vaporCones: true as boolean,
+			worldShadows: true as boolean,
+			sunRays: 1 as number,
+			bloom: 1 as number,
+			sunGlare: true as boolean,
+			colorCorrection: true as boolean,
+			menuBlur: true as boolean,
+			exhaust: true as boolean,
+			fire: true as boolean,
+			explosions: true as boolean,
+			sparks: true as boolean,
+			heatGlow: true as boolean,
+			weaponPulse: true as boolean,
+			airportLights: true as boolean,
+			plotLights: true as boolean,
+			asteroids: true as boolean,
+			aurora: true as boolean,
+			halo: true as boolean,
+			rainbow: true as boolean,
+			milkyWay: true as boolean,
+			haze: true as boolean,
 			camera: {
 				improved: true as boolean,
 				strictFollow: false as boolean,
 				playerCentered: true as boolean,
 				fov: 70 as number,
+				zoomFov: 20 as number,
+				fovSensitivity: false as boolean,
 			},
 		},
 	},
@@ -402,7 +586,7 @@ export const PlayerConfigDefinition = {
 		config: {
 			dayCycle: {
 				automatic: false as boolean,
-				manual: 14 as number,
+				manual: 6.5 as number,
 			},
 			physics: {
 				customGravity: GameEnvironment.EarthGravity,
@@ -410,24 +594,40 @@ export const PlayerConfigDefinition = {
 				advanced_aerodynamics: false as boolean,
 				simplified_aerodynamics: true as boolean,
 				windVelocity: Vector3.zero,
+				gust: {
+					enabled: false as boolean,
+					sync: false as boolean,
+					strength: 0 as number,
+					frequency: 6 as number,
+				},
 				impactFire: true as boolean,
 				impactDestruction: {
 					enabled: true as boolean,
-					blockHealthModifier: 1100 as number,
+					blockHealthModifier: 2000 as number,
 					blockMinimalDamageThreshold: 15 as number, // in percents
 				},
 			},
-			destructibles: asObject(destructibleSpecs.mapToMap((s) => $tuple(s.id, true))),
+			suspensionTest: "" as string,
 			mapUnload: asObject(GetUnloadables().mapToMap((e) => $tuple(e.Name, true))), // i3ym
 			terrain: {
-				kind: "Triangle" as TerrainConfiguration["kind"],
+				kind: "Classic" as TerrainConfiguration["kind"],
 				generator: "Default" as TerrainConfiguration["generator"],
 				resolution: 8 as number,
 				foliage: true as boolean,
-				loadDistance: 24 as number,
+				treeQuality: "Medium" as TerrainConfiguration["treeQuality"],
+				loadDistance: 16 as number,
 				forwardLoading: false as boolean,
 				culling: true as boolean,
-				snowOnly: false as boolean,
+				cullVoxels: false as boolean,
+				snowOnly: true as boolean,
+				snowfall: 1 as number,
+				snowFlakeSize: 1 as number,
+				snowFallSpeed: 1 as number,
+				snowWind: 0 as number,
+				snowFog: 0.5 as number,
+				snowFogIndoors: false as boolean,
+				snowTint: true as boolean,
+				rain: "Off" as TerrainConfiguration["rain"],
 				triangleAddSandBelowSeaLevel: false as boolean,
 				override: {
 					enabled: false as boolean,
@@ -439,8 +639,15 @@ export const PlayerConfigDefinition = {
 					density: 0.5,
 					cover: 0.5,
 				},
+				fog: {
+					limit: false as boolean,
+					visibility: 2000,
+					custom: false as boolean,
+					color: { color: Color3.fromRGB(192, 192, 192), alpha: 1 },
+				},
 				water: {
-					enabled: false as boolean,
+					enabled: true as boolean,
+					simple: true as boolean,
 					color: { color: new Color3(0.078431375, 0.54901963, 0.6), alpha: 0.1 },
 					reflectance: 0.5 as number,
 					waveSize: 0.15 as number,
@@ -460,8 +667,8 @@ export const PlayerConfigDefinition = {
 		config: {
 			selection: {
 				borderColor: Color3.fromRGB(13, 105, 172),
-				borderTransparency: 0,
-				borderThickness: 0.05,
+				borderTransparency: 0.5,
+				borderThickness: 0.025,
 				surfaceColor: Color3.fromRGB(13, 105, 172),
 				surfaceTransparency: 1,
 			},
@@ -472,11 +679,26 @@ export const PlayerConfigDefinition = {
 				surfaceColor: Color3.fromRGB(0, 127, 255),
 				surfaceTransparency: 1,
 			},
+			// the EditHandles asset's own handle colors
+			editHandles: {
+				transparency: 0,
+				x: { color: new Color3(1, 0.486, 0.486), alpha: 1 },
+				y: { color: new Color3(0.663, 1, 0.675), alpha: 1 },
+				z: { color: new Color3(0.502, 0.8, 1), alpha: 1 },
+			},
+			polygon: {
+				pointSize: 0.25,
+				point: { color: Colors.blue, alpha: 0.6 },
+				handleTransparency: 0,
+				fillTransparency: 0.4,
+			},
 			wires: {
 				wireTransparency: 0.6,
 				markerSizeMultiplier: 1,
 				markerTransparency: 0.6,
 				wireThicknessMultiplier: 1,
+				weldedColor: { color: Colors.white, alpha: 1 },
+				unweldedColor: { color: Colors.red, alpha: 1 },
 			},
 			logicDebug: {
 				fontSize: 14,
@@ -505,6 +727,9 @@ export const PlayerConfigDefinition = {
 				comment: { color: Color3.fromHex("#8b949e"), alpha: 1 },
 				operator: { color: Color3.fromHex("#c9d1d9"), alpha: 1 },
 				unknown: { color: Color3.fromHex("#ff0000"), alpha: 1 },
+			},
+			race: {
+				highlightCheckpoint: true as boolean,
 			},
 		},
 	},

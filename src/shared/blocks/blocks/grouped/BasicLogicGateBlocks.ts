@@ -8,6 +8,7 @@ import { BlockCreation } from "shared/blocks/BlockCreation";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
 import type {
 	AllInputKeysToObject,
+	AllInputKeysToObjectAny,
 	AllOutputKeysToObject,
 	BlockLogicArgs,
 	BlockLogicFullBothDefinitions,
@@ -63,37 +64,39 @@ const defs = {
 	},
 } as const satisfies { readonly [k in string]: BlockLogicFullBothDefinitions };
 
+const written = {} as never; // calculate wrote its outputs itself
+
+// result can be known with one input missing: false AND anything is false
+abstract class PartialGate extends CalculatableBlockLogic<typeof defs.bool2_bool> {
+	protected override readonly missingInputs = "partial";
+
+	constructor(block: BlockLogicArgs) {
+		super(defs.bool2_bool, block);
+	}
+
+	protected abstract gate(value1: boolean | undefined, value2: boolean | undefined): boolean | undefined;
+
+	protected override calculate({
+		value1,
+		value2,
+	}: AllInputKeysToObjectAny<(typeof defs.bool2_bool)["input"]>):
+		AllOutputKeysToObject<(typeof defs.bool2_bool)["output"]> | BlockLogicValueResults {
+		const result = this.gate(value1, value2);
+		if (result === undefined) return BlockLogicValueResults.availableLater;
+
+		return { result: { type: "bool", value: result } };
+	}
+}
+
 namespace And {
 	const definition = defs.bool2_bool;
 
-	class Logic extends BlockLogic<typeof definition> {
-		constructor(block: BlockLogicArgs) {
-			super(definition, block);
+	class Logic extends PartialGate {
+		protected override gate(value1: boolean | undefined, value2: boolean | undefined): boolean | undefined {
+			if (value1 === false || value2 === false) return false;
+			if (value1 === undefined || value2 === undefined) return undefined;
 
-			const value1cache = this.initializeRecalcInputCache("value1");
-			const value2cache = this.initializeRecalcInputCache("value2");
-
-			this.onkRecalcInputs(
-				[],
-				() => {
-					const value1 = value1cache.tryGet();
-					const value2 = value2cache.tryGet();
-
-					if (value1 === false || value2 === false) {
-						return this.output.result.set("bool", false);
-					}
-
-					if (value1 === undefined || value2 === undefined) {
-						return this.output.result.unset();
-					}
-
-					this.output.result.set("bool", value1 && value2);
-				},
-				(result) => {
-					if (result !== BlockLogicValueResults.availableLater) return;
-					this.output.result.unset();
-				},
-			);
+			return value1 && value2;
 		}
 	}
 
@@ -112,34 +115,12 @@ namespace And {
 namespace Or {
 	const definition = defs.bool2_bool;
 
-	class Logic extends BlockLogic<typeof definition> {
-		constructor(block: BlockLogicArgs) {
-			super(definition, block);
+	class Logic extends PartialGate {
+		protected override gate(value1: boolean | undefined, value2: boolean | undefined): boolean | undefined {
+			if (value1 === true || value2 === true) return true;
+			if (value1 === undefined || value2 === undefined) return undefined;
 
-			const value1cache = this.initializeRecalcInputCache("value1");
-			const value2cache = this.initializeRecalcInputCache("value2");
-
-			this.onkRecalcInputs(
-				[],
-				() => {
-					const value1 = value1cache.tryGet();
-					const value2 = value2cache.tryGet();
-
-					if (value1 === true || value2 === true) {
-						return this.output.result.set("bool", true);
-					}
-
-					if (value1 === undefined || value2 === undefined) {
-						return this.output.result.unset();
-					}
-
-					this.output.result.set("bool", value1 || value2);
-				},
-				(result) => {
-					if (result !== BlockLogicValueResults.availableLater) return;
-					this.output.result.unset();
-				},
-			);
+			return value1 || value2;
 		}
 	}
 
@@ -158,34 +139,12 @@ namespace Or {
 namespace Nand {
 	const definition = defs.bool2_bool;
 
-	class Logic extends BlockLogic<typeof definition> {
-		constructor(block: BlockLogicArgs) {
-			super(definition, block);
+	class Logic extends PartialGate {
+		protected override gate(value1: boolean | undefined, value2: boolean | undefined): boolean | undefined {
+			if (value1 === false || value2 === false) return true;
+			if (value1 === undefined || value2 === undefined) return undefined;
 
-			const value1cache = this.initializeRecalcInputCache("value1");
-			const value2cache = this.initializeRecalcInputCache("value2");
-
-			this.onkRecalcInputs(
-				[],
-				() => {
-					const value1 = value1cache.tryGet();
-					const value2 = value2cache.tryGet();
-
-					if (value1 === false || value2 === false) {
-						return this.output.result.set("bool", true);
-					}
-
-					if (value1 === undefined || value2 === undefined) {
-						return this.output.result.unset();
-					}
-
-					this.output.result.set("bool", !(value1 && value2));
-				},
-				(result) => {
-					if (result !== BlockLogicValueResults.availableLater) return;
-					this.output.result.unset();
-				},
-			);
+			return !(value1 && value2);
 		}
 	}
 
@@ -203,34 +162,12 @@ namespace Nand {
 namespace Nor {
 	const definition = defs.bool2_bool;
 
-	class Logic extends BlockLogic<typeof definition> {
-		constructor(block: BlockLogicArgs) {
-			super(definition, block);
+	class Logic extends PartialGate {
+		protected override gate(value1: boolean | undefined, value2: boolean | undefined): boolean | undefined {
+			if (value1 === true || value2 === true) return false;
+			if (value1 === undefined || value2 === undefined) return undefined;
 
-			const value1cache = this.initializeRecalcInputCache("value1");
-			const value2cache = this.initializeRecalcInputCache("value2");
-
-			this.onkRecalcInputs(
-				[],
-				() => {
-					const value1 = value1cache.tryGet();
-					const value2 = value2cache.tryGet();
-
-					if (value1 === true || value2 === true) {
-						return this.output.result.set("bool", false);
-					}
-
-					if (value1 === undefined || value2 === undefined) {
-						return this.output.result.unset();
-					}
-
-					this.output.result.set("bool", !(value1 || value2));
-				},
-				(result) => {
-					if (result !== BlockLogicValueResults.availableLater) return;
-					this.output.result.unset();
-				},
-			);
+			return !(value1 || value2);
 		}
 	}
 
@@ -240,6 +177,54 @@ namespace Nor {
 		displayName: "NOR Gate",
 		description: "Returns true when none of the inputs are true",
 		modelSource: autoModel("DoubleGenericLogicBlockPrefab", "NOR", BlockCreation.Categories.bool),
+
+		logic: { definition, ctor: Logic },
+	} as const satisfies BlockBuilder;
+}
+
+namespace Imply {
+	const definition = defs.bool2_bool;
+
+	class Logic extends PartialGate {
+		protected override gate(value1: boolean | undefined, value2: boolean | undefined): boolean | undefined {
+			if (value1 === false || value2 === true) return true;
+			if (value1 === undefined || value2 === undefined) return undefined;
+
+			return false;
+		}
+	}
+
+	export const block = {
+		...BlockCreation.defaults,
+		id: "imply",
+		displayName: "IMPLY Gate",
+		description: "Returns false only when Value 1 is true and Value 2 is false",
+		search: { aliases: ["->", "implication"] },
+		modelSource: autoModel("DoubleGenericLogicBlockPrefab", "IMPLY", BlockCreation.Categories.bool),
+
+		logic: { definition, ctor: Logic },
+	} as const satisfies BlockBuilder;
+}
+
+namespace Nimply {
+	const definition = defs.bool2_bool;
+
+	class Logic extends PartialGate {
+		protected override gate(value1: boolean | undefined, value2: boolean | undefined): boolean | undefined {
+			if (value1 === false || value2 === true) return false;
+			if (value1 === undefined || value2 === undefined) return undefined;
+
+			return true;
+		}
+	}
+
+	export const block = {
+		...BlockCreation.defaults,
+		id: "nimply",
+		displayName: "NIMPLY Gate",
+		description: "Returns true only when Value 1 is true and Value 2 is false",
+		search: { aliases: ["abjunction"] },
+		modelSource: autoModel("DoubleGenericLogicBlockPrefab", "NIMPLY", BlockCreation.Categories.bool),
 
 		logic: { definition, ctor: Logic },
 	} as const satisfies BlockBuilder;
@@ -438,12 +423,15 @@ namespace Mux {
 	const neonMaterial = Enum.Material.Neon;
 	const baseMaterial = Enum.Material.Glass;
 
-	const update = ({ lamps, index, color, sender, locallyEnabled }: UpdateData) => {
+	const update = ({ block, lamps, index, color, sender, locallyEnabled }: UpdateData) => {
 		if (sender === Players.LocalPlayer && !locallyEnabled) return;
 		if (!lamps) return;
 
 		for (let i = 0; i < lamps.size(); i++) {
 			const part = lamps[i];
+			// the sender names the parts, so only the block's own are recoloured
+			if (!part.IsDescendantOf(block)) continue;
+
 			if (i === index) {
 				part.Color = color;
 				part.Material = neonMaterial;
@@ -498,8 +486,16 @@ namespace Mux {
 	};
 
 	type MuxDefinitionTypes = typeof definitionMuxBig;
-	class LogicMux extends BlockLogic<MuxDefinitionTypes> {
-		constructor(def: typeof definitionMuxBig, block: BlockLogicArgs, playerSettings?: PlayerDataStorage) {
+	class LogicMux extends CalculatableBlockLogic<MuxDefinitionTypes> {
+		protected override readonly missingInputs = "partial";
+		private readonly muxLamps: BasePart[] = [];
+		private readonly inp: [string, `${string}Type`][] = [];
+
+		constructor(
+			def: typeof definitionMuxBig,
+			block: BlockLogicArgs,
+			private readonly playerSettings?: PlayerDataStorage,
+		) {
 			super(def, block);
 
 			const allMuxLampInstances = this.instance?.FindFirstChild("Leds") as
@@ -509,46 +505,47 @@ namespace Mux {
 				return;
 			}
 
-			const muxLamps: BasePart[] = [];
 			allMuxLampInstances.GetChildren().forEach((v) => {
 				const i = tonumber(v.Name)!;
-				muxLamps[i] = (v as MuxLamp).lamp;
+				this.muxLamps[i] = (v as MuxLamp).lamp;
 			});
-			const inp: [string, `${string}Type`][] = [];
 			for (const k of this.definition.inputOrder) {
 				if (k === "value") continue;
-				inp.push([k, `${k}Type`]);
+				this.inp.push([k, `${k}Type`]);
+			}
+		}
+
+		protected override calculate(
+			inputs: AllInputKeysToObjectAny<MuxDefinitionTypes["input"]>,
+		): AllOutputKeysToObject<MuxDefinitionTypes["output"]> | BlockLogicValueResults {
+			if (inputs.value === undefined) return written;
+			let value = inputs.value;
+			if (inputs.valueType === "bool") value = value ? 1 : 0;
+			else value = math.floor(value as number);
+
+			//set color
+			// LocalPlayer is nil on the server, and `sender` is validated as a Player — an unguarded send
+			// there fails its own type check and burns the block
+			if (inputs.valueChanged && !this.muxLamps.isEmpty() && RunService.IsClient()) {
+				events.update.sendOrBurn(
+					{
+						sender: Players.LocalPlayer,
+						block: this.instance!,
+						lamps: this.muxLamps,
+						index: value as number,
+						color: activeColor,
+						locallyEnabled: this.playerSettings?.config.get().graphics.logicEffects ?? true,
+					},
+					this,
+				);
 			}
 
-			this.onkRecalcInputsAny(this.definition.inputOrder, (inputs) => {
-				if (inputs.value === undefined) return;
-				let value = inputs.value;
-				if (inputs.valueType === "bool") value = value ? 1 : 0;
-				else value = math.floor(value as number);
-
-				//set color
-				// LocalPlayer is nil on the server, and `sender` is validated as a Player — an unguarded send
-				// there fails its own type check and burns the block
-				if (RunService.IsClient() && !muxLamps.isEmpty() && inputs.valueChanged) {
-					events.update.sendOrBurn(
-						{
-							sender: Players.LocalPlayer,
-							block: this.instance!,
-							lamps: muxLamps,
-							index: value as number,
-							color: activeColor,
-							locallyEnabled: playerSettings?.config.get().graphics.logicEffects ?? true,
-						},
-						this,
-					);
-				}
-
-				muxValue(
-					this.output.result,
-					value,
-					inp.map((v) => [inputs[v[0] as never], inputs[v[1] as never]]),
-				);
-			});
+			muxValue(
+				this.output.result,
+				value,
+				this.inp.map((v) => [inputs[v[0] as never], inputs[v[1] as never]]),
+			);
+			return written;
 		}
 	}
 
@@ -565,12 +562,47 @@ namespace Mux {
 		}
 	}
 
+	const multiplexerPage = BlockCreation.page((article) => {
+		article.addPage("Choosing an input");
+		{
+			article.addHeader("State/Index picks the input");
+			article.addBody("When <b>State/Index</b> is false or 0, <b>Output</b> gives <b>False Input</b>.");
+			article.addBody("When State/Index is true or 1, Output gives <b>True Input</b>.");
+			article.addBody("Numbers below 0 count as 0, numbers above 1 count as 1, and fractions are rounded down.");
+		}
+		article.addPage("Missing values");
+		{
+			article.addHeader("When something has no value");
+			article.addBody("If the chosen input has no value, <b>Output</b> has no value either (AVAILABLELATER).");
+			article.addBody("If <b>State/Index</b> has no value, Output keeps the last value it gave.");
+		}
+	});
+
+	const bigMultiplexerPage = BlockCreation.page((article) => {
+		article.addPage("Choosing an input");
+		{
+			article.addHeader("State/Index counts from 0");
+			article.addBody(
+				"<b>State/Index</b> picks which input <b>Output</b> gives. 0 picks <b>Input 1</b>, 1 picks <b>Input 2</b>, and so on up to 7, which picks <b>Input 8</b>.",
+			);
+			article.addBody("False counts as 0 and true as 1. Fractions are rounded down.");
+			article.addBody("Numbers below 0 pick Input 1, and numbers above 7 pick Input 8.");
+		}
+		article.addPage("Missing values");
+		{
+			article.addHeader("When something has no value");
+			article.addBody("If the chosen input has no value, <b>Output</b> has no value either (AVAILABLELATER).");
+			article.addBody("If <b>State/Index</b> has no value, Output keeps the last value it gave.");
+		}
+	});
+
 	export const blocks = [
 		{
 			...BlockCreation.defaults,
 			id: "multiplexer",
 			displayName: "Multiplexer",
 			description: "Outputs values depending on 'State' input",
+			page: multiplexerPage,
 			search: {
 				aliases: ["mux", "if", "?"],
 			},
@@ -582,6 +614,7 @@ namespace Mux {
 			id: "bigmultiplexer",
 			displayName: "Multiplexer x8",
 			description: "Outputs values depending on 'State' input",
+			page: bigMultiplexerPage,
 			search: {
 				aliases: ["mux", "if", "?"],
 			},
@@ -685,12 +718,15 @@ namespace Demux {
 	const neonMaterial = Enum.Material.Neon;
 	const baseMaterial = Enum.Material.Glass;
 
-	const update = ({ lamps, index, color, sender, locallyEnabled }: UpdateData) => {
+	const update = ({ block, lamps, index, color, sender, locallyEnabled }: UpdateData) => {
 		if (sender === Players.LocalPlayer && !locallyEnabled) return;
 		if (!lamps) return;
 
 		for (let i = 0; i < lamps.size(); i++) {
 			const part = lamps[i];
+			// the sender names the parts, so only the block's own are recoloured
+			if (!part.IsDescendantOf(block)) continue;
+
 			if (i === index) {
 				part.Color = color;
 				part.Material = neonMaterial;
@@ -720,9 +756,21 @@ namespace Demux {
 		lamp: BasePart;
 	};
 
-	abstract class LogicDemux extends BlockLogic<typeof definitionDemuxBig> {
-		constructor(def: typeof definitionDemuxBig, block: BlockLogicArgs, playerSettings?: PlayerDataStorage) {
+	type DemuxDefinitionTypes = typeof definitionDemuxBig;
+	type AnyType = BlockLogicTypes.IdListOfType<typeof BlockConfigDefinitions.any>;
+	abstract class LogicDemux extends CalculatableBlockLogic<DemuxDefinitionTypes> {
+		protected override readonly missingInputs = "partial";
+		private readonly muxLamps: BasePart[] = [];
+		private readonly outputs: LogicValueStorageContainer<keyof BlockLogicTypes.Primitives>[];
+
+		constructor(
+			def: DemuxDefinitionTypes,
+			block: BlockLogicArgs,
+			private readonly playerSettings?: PlayerDataStorage,
+		) {
 			super(def, block);
+			this.outputs = this.definition.outputOrder.map((v) => this.output[v as keyof typeof this.output]);
+
 			const allMuxLampInstances = this.instance?.FindFirstChild("Leds") as
 				(Folder & Record<`${number}`, MuxLamp>) | undefined;
 			if (!allMuxLampInstances) {
@@ -730,64 +778,70 @@ namespace Demux {
 				return;
 			}
 
-			const muxLamps: BasePart[] = [];
 			allMuxLampInstances.GetChildren().forEach((v) => {
 				const i = tonumber(v.Name)!;
-				muxLamps[i] = (v as MuxLamp).lamp;
+				this.muxLamps[i] = (v as MuxLamp).lamp;
 			});
+		}
 
-			const outputs = this.definition.outputOrder.map((v) => this.output[v as keyof typeof this.output]);
+		private demuxValue(
+			index: number,
+			value: unknown,
+			outputType: AnyType | undefined,
+			defval: unknown,
+			defvalType: AnyType | undefined,
+		) {
+			const outputs = this.outputs;
+			const len = outputs.size();
+			if (len === 0) return;
+			index = math.clamp(index, 0, len - 1);
 
-			const demuxValue = (
-				index: number,
-				value: unknown,
-				outputType: BlockLogicTypes.IdListOfType<typeof BlockConfigDefinitions.any>,
-				defval?: unknown,
-			) => {
-				const len = outputs.size();
-				if (len === 0) return;
-				index = math.clamp(index, 0, len - 1);
-
-				//set value
-				for (let i = 0; i !== len; i++) {
-					const out = outputs[i];
-					if (i !== index || value === undefined) {
-						if (defval !== undefined) {
-							out.set(outputType, defval as typeof outputType);
-						} else {
-							out.unset();
-						}
-						continue;
+			//set value
+			for (let i = 0; i !== len; i++) {
+				const out = outputs[i];
+				if (i !== index || value === undefined || outputType === undefined) {
+					if (defval !== undefined && defvalType !== undefined) {
+						out.set(defvalType, defval as typeof defvalType);
+					} else {
+						out.unset();
 					}
-					out.set(outputType, value as typeof outputType);
+					continue;
 				}
-			};
+				out.set(outputType, value as typeof outputType);
+			}
+		}
 
-			this.onkRecalcInputsAny(
-				["value", "input", "defval"],
-				({ value, valueType, valueChanged, input, inputType, defval }) => {
-					if (value === undefined) return;
-					if (valueType === "bool") value = value ? 1 : 0;
-					else value = math.floor(value as number);
+		protected override calculate({
+			value,
+			valueType,
+			valueChanged,
+			input,
+			inputType,
+			defval,
+			defvalType,
+		}: AllInputKeysToObjectAny<DemuxDefinitionTypes["input"]>):
+			AllOutputKeysToObject<DemuxDefinitionTypes["output"]> | BlockLogicValueResults {
+			if (value === undefined) return written;
+			if (valueType === "bool") value = value ? 1 : 0;
+			else value = math.floor(value as number);
 
-					// see the mux: LocalPlayer is nil on the server and would burn the block
-					if (RunService.IsClient() && !muxLamps.isEmpty() && valueChanged) {
-						events.update.sendOrBurn(
-							{
-								sender: Players.LocalPlayer,
-								block: this.instance!,
-								lamps: muxLamps,
-								index: value as number,
-								color: activeColor,
-								locallyEnabled: playerSettings?.config.get().graphics.logicEffects ?? true,
-							},
-							this,
-						);
-					}
+			// see the mux: LocalPlayer is nil on the server and would burn the block
+			if (valueChanged && !this.muxLamps.isEmpty() && RunService.IsClient()) {
+				events.update.sendOrBurn(
+					{
+						sender: Players.LocalPlayer,
+						block: this.instance!,
+						lamps: this.muxLamps,
+						index: value as number,
+						color: activeColor,
+						locallyEnabled: this.playerSettings?.config.get().graphics.logicEffects ?? true,
+					},
+					this,
+				);
+			}
 
-					demuxValue(value, input, inputType!, defval);
-				},
-			);
+			this.demuxValue(value as number, input, inputType, defval, defvalType);
+			return written;
 		}
 	}
 
@@ -804,13 +858,57 @@ namespace Demux {
 		}
 	}
 
+	const demultiplexerPage = BlockCreation.page((article) => {
+		article.addPage("Choosing an output");
+		{
+			article.addHeader("State/Index picks where Input goes");
+			article.addBody(
+				"When <b>State/Index</b> is false or 0, <b>False Output</b> gives the value of <b>Input</b>.",
+			);
+			article.addBody("When State/Index is true or 1, <b>True Output</b> gives the value of Input.");
+			article.addBody("Numbers below 0 count as 0, numbers above 1 count as 1, and fractions are rounded down.");
+		}
+		article.addPage("The other output");
+		{
+			article.addHeader("The output that is not picked gives Default");
+			article.addBody("The output that is not picked gives the value of <b>Default</b>.");
+			article.addBody("Give Default the same type of value as Input, such as a number when Input is a number.");
+			article.addBody(
+				"If Default has no value, the output that is not picked has no value either (AVAILABLELATER).",
+			);
+			article.addBody("If <b>State/Index</b> has no value, both outputs keep their last values.");
+		}
+	});
+
+	const bigDemultiplexerPage = BlockCreation.page((article) => {
+		article.addPage("Choosing an output");
+		{
+			article.addHeader("State/Index counts from 0");
+			article.addBody(
+				"<b>State/Index</b> picks which output gives the value of <b>Input</b>. 0 picks <b>Output 1</b>, 1 picks <b>Output 2</b>, and so on up to 7, which picks <b>Output 8</b>.",
+			);
+			article.addBody("False counts as 0 and true as 1. Fractions are rounded down.");
+			article.addBody("Numbers below 0 pick Output 1, and numbers above 7 pick Output 8.");
+		}
+		article.addPage("The other outputs");
+		{
+			article.addHeader("The outputs that are not picked give Default");
+			article.addBody("Every output that is not picked gives the value of <b>Default</b>.");
+			article.addBody("Give Default the same type of value as Input, such as a number when Input is a number.");
+			article.addBody(
+				"If Default has no value, the outputs that are not picked have no value either (AVAILABLELATER).",
+			);
+			article.addBody("If <b>State/Index</b> has no value, all outputs keep their last values.");
+		}
+	});
+
 	export const blocks = [
 		{
 			...BlockCreation.defaults,
 			id: "demultiplexer",
 			displayName: "Demultiplexer",
-			description:
-				"Selects output depending on 'State/Index' input, non-indexed outputs are set to default or AVAILATER if unset",
+			description: "Sends to the output picked by State/Index; the rest give the default",
+			page: demultiplexerPage,
 			search: {
 				aliases: ["mux", "demux", ":"],
 			},
@@ -821,8 +919,8 @@ namespace Demux {
 			...BlockCreation.defaults,
 			id: "bigdemultiplexer",
 			displayName: "Demultiplexer x8",
-			description:
-				"Selects output depending on 'State/Index' input, non-indexed outputs are set to default or AVAILATER if unset",
+			description: "Sends to the output picked by State/Index; the rest give the default",
+			page: bigDemultiplexerPage,
 			search: {
 				aliases: ["mux", "demux", ":"],
 			},
@@ -909,7 +1007,10 @@ namespace ShiftRegisterOutput {
 			// we do shiftin' here
 			this.onTicc(() => {
 				if (!shift.get()) return;
-				values.unshift(val.get());
+
+				const value = val.tryGet();
+				if (value === undefined) return;
+				values.unshift(value);
 
 				updateOutputs();
 
@@ -918,11 +1019,55 @@ namespace ShiftRegisterOutput {
 		}
 	}
 
+	const shiftRegisterOutputPage = BlockCreation.page(
+		(article) => {
+			article.addPage("Shifting");
+			{
+				article.addHeader("One step every logic tick");
+				article.addBody(
+					"While <b>Shift</b> is true, the register takes the value of <b>Input</b> once every logic tick.",
+				);
+				article.addBody(
+					"The new value appears on <b>Output 0</b>. Every stored value moves to the next output, toward <b>Output 7</b>.",
+				);
+				article.addBody("Until a value reaches an output, that output has no value (AVAILABLELATER).");
+				article.addBody("Keep Input to one type of value, such as always a number.");
+			}
+			article.addPage("Locking and chaining");
+			{
+				article.addHeader("Lock Outputs");
+				article.addBody(
+					"While <b>Lock Outputs</b> is true, <b>Output 0</b> to <b>Output 7</b> keep their values.",
+				);
+				article.addBody(
+					"The register still takes a value from <b>Input</b> on every shift, and <b>Extender Output</b> still changes.",
+				);
+				article.addBody(
+					"When Lock Outputs turns false, Output 0 to Output 7 show the values stored at that moment.",
+				);
+				article.addHeader("More than 8 outputs");
+				article.addBody("The value pushed out past Output 7 goes to Extender Output.");
+				article.addBody(
+					"Wire Extender Output into the Input of another Shift Register (Output), and give both the same <b>Shift</b> signal.",
+				);
+			}
+			article.addPage("One step per press");
+			{
+				article.addHeader("Holding Shift keeps shifting");
+				article.addBody(
+					"To shift once per button press, put a Signal Edge Detector between the button and <b>Shift</b>.",
+				);
+			}
+		},
+		{ related: ["singleimpulse"] },
+	);
+
 	export const block = {
 		...BlockCreation.defaults,
 		id: "shiftregisteroutput",
 		displayName: "Shift Register (Output)",
-		description: "Shifts input values while 'Shift' input is active. Can be connected serially to extends inputs",
+		description: "Shifts input values while Shift is true. Chain them for more inputs",
+		page: shiftRegisterOutputPage,
 		search: {
 			aliases: ["extend", "bit"],
 		},
@@ -1006,8 +1151,8 @@ namespace ShiftRegisterInput {
 				ttt ??= data.extenderType;
 
 				if (!lockInputs.get()) {
-					for (let i = 0; i < inputAmount; i++) values[i] = (data[`input${i as 0}`] ?? filler) as t2;
-					values[inputAmount] = (data.extender ?? filler) as t2;
+					values.clear();
+					for (let i = 0; i < inputAmount; i++) values.push((data[`input${i as 0}`] ?? filler) as t2);
 				}
 
 				//shift values here
@@ -1015,6 +1160,7 @@ namespace ShiftRegisterInput {
 				if (!shift.get()) return;
 
 				const v = values.shift();
+				values.push((data.extender ?? filler) as t2);
 
 				if (v === undefined || v === filler) return;
 				this.output.output.set(ttt, v as t2);
@@ -1022,11 +1168,46 @@ namespace ShiftRegisterInput {
 		}
 	}
 
+	const shiftRegisterInputPage = BlockCreation.page((article) => {
+		article.addPage("Sending values out");
+		{
+			article.addHeader("Storing and sending values");
+			article.addBody(
+				"Give <b>input 0</b> to <b>input 7</b> their values, then turn <b>Lock Inputs</b> on to store them.",
+			);
+			article.addBody(
+				"While <b>Shift</b> is true, every logic tick sends the next stored value to <b>Extender Output</b>: input 0 first, then <b>input 1</b>, up to input 7.",
+			);
+			article.addBody("Give every input the same type of value, such as all numbers.");
+			article.addHeader("More than 8 inputs");
+			article.addBody(
+				"Each shift also stores the value of <b>Extender Input</b> at the back, so it comes out 8 shifts later.",
+			);
+			article.addBody(
+				"Wire the Extender Output of another Shift Register (Input) into Extender Input. Give both blocks the same Shift and Lock Inputs.",
+			);
+			article.addBody("After this block sends its 8 values, it sends the 8 values of the other block.");
+		}
+		article.addPage("Without the lock and missing values");
+		{
+			article.addHeader("Without the lock");
+			article.addBody(
+				"While <b>Lock Inputs</b> is false, the block reads <b>input 0</b> to <b>input 7</b> again every logic tick, so each shift sends input 0.",
+			);
+			article.addHeader("Missing values");
+			article.addBody("Before the first shift, <b>Extender Output</b> has no value (AVAILABLELATER).");
+			article.addBody(
+				"If the next stored value is from an input with no value, the shift still happens, but Extender Output keeps its previous value for that tick.",
+			);
+		}
+	});
+
 	export const block = {
 		...BlockCreation.defaults,
 		id: "shiftregisterinput",
 		displayName: "Shift Register (Input)",
-		description: "Shifts input values while 'Shift' input is active. Can be connected serially to extends inputs",
+		description: "Shifts input values while Shift is true. Chain them for more inputs",
+		page: shiftRegisterInputPage,
 		search: {
 			aliases: ["extend", "bit", "input"],
 		},
@@ -1047,6 +1228,37 @@ namespace Latches {
 			},
 			reset: {
 				displayName: "Reset",
+				types: BlockConfigDefinitions.bool,
+			},
+			startingState: {
+				displayName: "Start state",
+				types: BlockConfigDefinitions.bool,
+				connectorHidden: true,
+			},
+		},
+		outputOrder: ["latchSet", "latchUnset"] as const,
+		output: {
+			latchSet: {
+				displayName: "Set (Q)",
+				types: ["bool"],
+			},
+			latchUnset: {
+				displayName: "Unset (Q')",
+				types: ["bool"],
+			},
+		},
+	} satisfies BlockLogicFullBothDefinitions;
+
+	const JKdefinition = {
+		stateful: true,
+		inputOrder: ["j", "k", "startingState"] as const,
+		input: {
+			j: {
+				displayName: "J (Set)",
+				types: BlockConfigDefinitions.bool,
+			},
+			k: {
+				displayName: "K (Reset)",
 				types: BlockConfigDefinitions.bool,
 			},
 			startingState: {
@@ -1100,12 +1312,100 @@ namespace Latches {
 		}
 	}
 
+	class JKLogic extends BlockLogic<typeof JKdefinition> {
+		constructor(block: BlockLogicArgs) {
+			super(JKdefinition, block);
+			let state = false;
+			let prevJ = false;
+			let prevK = false;
+			const setOutput = (o: boolean) => {
+				state = o;
+				this.output.latchSet.set("bool", o);
+				this.output.latchUnset.set("bool", !o);
+			};
+			this.onFirstInputs(({ startingState }) => setOutput(startingState));
+			this.onkRecalcInputs(["j", "k"], ({ j, k }) => {
+				const rose = (j && !prevJ) || (k && !prevK);
+				prevJ = j;
+				prevK = k;
+				if (!rose) return;
+
+				if (j && k) setOutput(!state);
+				else setOutput(j);
+			});
+		}
+	}
+
+	const tFlipFlopPage = BlockCreation.page((article) => {
+		article.addPage("Toggling");
+		{
+			article.addHeader("Flips when Value turns true");
+			article.addBody(
+				"<b>Result</b> starts as false. Each time <b>Value</b> changes from false to true, Result flips.",
+			);
+			article.addBody(
+				"Holding Value true does nothing more. Turn Value false and then true again to flip Result again.",
+			);
+			article.addBody("If Value is already true on the first logic tick, Result flips to true right away.");
+		}
+	});
+
+	const srLatchPage = BlockCreation.page((article) => {
+		article.addPage("Set and reset");
+		{
+			article.addHeader("Set and Reset");
+			article.addBody("Turning <b>Set</b> true makes <b>Set (Q)</b> true and <b>Unset (Q')</b> false.");
+			article.addBody("Turning <b>Reset</b> true makes Set (Q) false and Unset (Q') true.");
+			article.addBody("The latch keeps its state after both go back to false.");
+			article.addHeader("Both at once");
+			article.addBody("When Set and Reset are both true, both outputs have no value (AVAILABLELATER).");
+			article.addBody(
+				"The outputs get a value again only when one of Set or Reset is true and the other is false. Turning both false does not give them a value.",
+			);
+		}
+		article.addPage("Start state");
+		{
+			article.addHeader("The state at the start");
+			article.addBody(
+				"<b>Start state</b> is the value <b>Set (Q)</b> has when you enter ride mode. You set it with the Configuring tool. It cannot be wired.",
+			);
+			article.addBody(
+				"If <b>Set</b> or <b>Reset</b> is true on the first logic tick, it decides the outputs instead of Start state.",
+			);
+		}
+	});
+
+	const jkLatchPage = BlockCreation.page((article) => {
+		article.addPage("J and K");
+		{
+			article.addHeader("Acts when an input turns true");
+			article.addBody("When <b>J (Set)</b> turns true, <b>Set (Q)</b> becomes true and <b>Unset (Q')</b> false.");
+			article.addBody("When <b>K (Reset)</b> turns true, Set (Q) becomes false and Unset (Q') true.");
+			article.addBody(
+				"Only the change from false to true counts. Holding J or K true does nothing more, and the latch keeps its state after both go back to false.",
+			);
+			article.addHeader("Both at once");
+			article.addBody(
+				"When J and K are both true after one of them turns true, the outputs flip. Turn one of them false and true again to flip again.",
+			);
+		}
+		article.addPage("Start state");
+		{
+			article.addHeader("The state at the start");
+			article.addBody(
+				"<b>Start state</b> is the value <b>Set (Q)</b> has when you enter ride mode. You set it with the Configuring tool. It cannot be wired.",
+			);
+			article.addBody("If J or K is true on the first logic tick, it counts as turning true.");
+		}
+	});
+
 	export const blocks = [
 		{
 			...BlockCreation.defaults,
 			id: "tflipflop",
 			displayName: "T Flip-Flop",
 			description: "Flips state one time when true",
+			page: tFlipFlopPage,
 			modelSource: autoModel("GenericLogicBlockPrefab", "TOGGLE", BlockCreation.Categories.bool),
 			search: { partialAliases: ["toggle", "tflip"] },
 			logic: { definition: TFFdefinition, ctor: TFFLogic },
@@ -1114,11 +1414,22 @@ namespace Latches {
 			...BlockCreation.defaults,
 			id: "srlatch",
 			displayName: "SR Latch",
-			description: "I mean it exists but memory does too so ?", // Should this be added?
+			description: "Set turns the output true, Reset turns it false. It stays until then.", // Should this be added?
 			//"Sets state to true, or resets to false, if both S and R are true, returns AVAILATER for both outputs",
+			page: srLatchPage,
 			modelSource: autoModel("DoubleGenericLogicBlockPrefab", "SR LATCH", BlockCreation.Categories.bool),
 			search: { partialAliases: ["rs", "norlatch"] },
 			logic: { definition: SRdefinition, ctor: SRLogic },
+		},
+		{
+			...BlockCreation.defaults,
+			id: "jklatch",
+			displayName: "JK Latch",
+			description: "J sets, K resets, both flip it. Acts only when an input turns true",
+			page: jkLatchPage,
+			modelSource: autoModel("DoubleGenericLogicBlockPrefab", "JK LATCH", BlockCreation.Categories.bool),
+			search: { partialAliases: ["jk", "flipflop"] },
+			logic: { definition: JKdefinition, ctor: JKLogic },
 		},
 	] as const satisfies BlockBuilder[];
 }
@@ -1128,6 +1439,8 @@ export const BasicLogicGateBlocks: readonly BlockBuilder[] = [
 	Or.block,
 	Nand.block,
 	Nor.block,
+	Imply.block,
+	Nimply.block,
 	Xor.block,
 	Xnor.block,
 	Not.block,

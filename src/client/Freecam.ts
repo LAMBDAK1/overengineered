@@ -6,6 +6,7 @@ import { OverlayValueStorage } from "engine/shared/component/OverlayValueStorage
 import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { Instances } from "engine/shared/fixes/Instances";
 import { Objects } from "engine/shared/fixes/Objects";
+import { PerspectiveService } from "shared/PerspectiveService";
 import type { KeybindRegistration } from "engine/client/Keybinds";
 
 const pi = math.pi;
@@ -29,9 +30,9 @@ if (!Player) {
 	Player = Players.LocalPlayer;
 }
 
-let Camera = Workspace.CurrentCamera!;
+let Camera = PerspectiveService.camera()!;
 Workspace.GetPropertyChangedSignal("CurrentCamera").Connect(function () {
-	const newCamera = Workspace.CurrentCamera;
+	const newCamera = PerspectiveService.camera();
 	if (newCamera) {
 		Camera = newCamera;
 	}
@@ -582,8 +583,7 @@ function StepFreecam(dt: number) {
 		cameraCFrame = new CFrame(cameraPos).mul(cameraCFrame.Rotation);
 	}
 
-	Camera.CFrame = cameraCFrame;
-	Camera.Focus = cameraCFrame;
+	PerspectiveService.moveCamera(Camera, cameraCFrame, cameraCFrame);
 	Camera.FieldOfView = cameraFov;
 }
 
@@ -622,8 +622,11 @@ namespace PlayerState {
 			cameraCFrame: Camera.CFrame,
 			cameraFocus: Camera.Focus,
 			fieldOfView: Camera.FieldOfView,
+			// LockCurrentPosition is a right-drag in progress: the release happens during freecam, so restoring it
+			// would hold the pointer with no button down, and the camera's next drag puts it back again
 			mouseBehavior:
-				FFlagUserExitFreecamBreaksWithShiftlock && CheckMouseLockAvailability()
+				(FFlagUserExitFreecamBreaksWithShiftlock && CheckMouseLockAvailability()) ||
+				UserInputService.MouseBehavior === Enum.MouseBehavior.LockCurrentPosition
 					? Enum.MouseBehavior.Default
 					: UserInputService.MouseBehavior,
 			mouseIconEnabled: UserInputService.MouseIconEnabled,
@@ -659,8 +662,7 @@ namespace PlayerState {
 		appliedLock = undefined;
 
 		Camera.CameraType = current.cameraType;
-		Camera.CFrame = current.cameraCFrame;
-		Camera.Focus = current.cameraFocus;
+		PerspectiveService.moveCamera(Camera, current.cameraCFrame, current.cameraFocus);
 		Camera.FieldOfView = current.fieldOfView;
 		UserInputService.MouseBehavior = current.mouseBehavior;
 		UserInputService.MouseIconEnabled = current.mouseIconEnabled;
@@ -702,6 +704,12 @@ export namespace Freecam {
 
 		PlayerState.Push();
 		PlayerState.ApplyMode(cinematic);
+		// the character controls hold a key until they see its release, which the movement keybinds now sink
+		const controls = LocalPlayer.getPlayerModule().GetControls();
+		if (controls.controlsEnabled) {
+			controls.Disable();
+			controls.Enable();
+		}
 		RunService.BindToRenderStep("Freecam", Enum.RenderPriority.Camera.Value, StepFreecam);
 		Input.StartCapture();
 	}

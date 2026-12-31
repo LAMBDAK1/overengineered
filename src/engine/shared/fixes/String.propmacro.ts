@@ -79,12 +79,12 @@ export namespace Strings {
 		const maxdigits = math.min(4, step ? math.max(0, math.ceil(-math.log(step, 10))) : math.huge);
 		const multiplied = value * math.pow(10, maxdigits);
 
-		let valuestr = string.format("%i", multiplied);
+		let valuestr = string.format("%i", math.abs(multiplied));
 		while (valuestr.size() < maxdigits + 1) {
 			valuestr = "0" + valuestr;
 		}
 
-		const integerstr = valuestr.sub(1, -maxdigits - 1);
+		const integerstr = (multiplied <= -1 ? "-" : "") + valuestr.sub(1, -maxdigits - 1);
 
 		let floatingstr = maxdigits === 0 ? "" : valuestr.sub(-maxdigits);
 		while (floatingstr.sub(-1) === "0") {
@@ -148,6 +148,19 @@ export namespace Strings {
 		return "0 sec";
 	}
 
+	/** `m:ss`, whole seconds rounded down, as a media player shows a track's position */
+	export function clockTime(seconds: number): string {
+		const min = math.floor(seconds / 60);
+		const sec = math.floor(seconds % 60);
+		return string.format("%d:%02d", min, sec);
+	}
+
+	/** `mm:ss:mmm`, minutes, seconds and milliseconds, as a race timer shows a time */
+	export function stopwatchTime(seconds: number): string {
+		const ms = math.floor(math.max(seconds, 0) * 1000);
+		return string.format("%02d:%02d:%03d", math.floor(ms / 60_000), math.floor(ms / 1000) % 60, ms % 1000);
+	}
+
 	const durationUnits: { readonly [k in string]: number } = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
 
 	/** Seconds in a duration like `30s`, `1m`, `30d`, `1w2d` or `1d 12h`; a bare number is seconds. Undefined if malformed. */
@@ -202,5 +215,18 @@ export namespace Strings {
 		// grouped from the right, so the reversed string takes a comma after every third digit
 		const grouped = (digits as string).reverse().gsub("%d%d%d", "%0,")[0].reverse();
 		return `${sign}${grouped.sub(1, 1) === "," ? grouped.sub(2) : grouped}${rest}`;
+	}
+
+	/** End byte for `sub(1, end)`, at most `at`, that never cuts a multi-byte character; `sub` counts bytes */
+	export function utf8SafeEnd(s: string, at: number): number {
+		if (at >= s.size()) return s.size();
+
+		const start = utf8.offset(s, 0, at + 1);
+		return start === undefined ? at : start - 1;
+	}
+
+	/** `""` as undefined, for a config value where empty means unset; `""` is truthy in Luau */
+	export function nonEmpty(value: string | undefined): string | undefined {
+		return value === "" ? undefined : value;
 	}
 }

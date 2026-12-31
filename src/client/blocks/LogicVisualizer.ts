@@ -1,10 +1,16 @@
 import { Workspace } from "@rbxts/services";
 import { Component } from "engine/shared/component/Component";
 import { ComponentInstance } from "engine/shared/component/ComponentInstance";
+import { Element } from "engine/shared/Element";
+import { Strings } from "engine/shared/fixes/String.propmacro";
 import { ReplicatedAssets } from "shared/ReplicatedAssets";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
 import type { BlockLogicTickContext, DebugInfo, GenericBlockLogic } from "shared/blockLogic/BlockLogic";
 import type { BlockLogicRunner } from "shared/blockLogic/BlockLogicRunner";
+
+/** How much of the block shows through its highlight at the color's full opacity */
+const HIGHLIGHT_TRANSPARENCY = { GARBAGE: 0.45, AVAILABLELATER: 0.8 } as const;
+type HighlightedType = keyof typeof HIGHLIGHT_TRANSPARENCY;
 
 @injectable
 export class LogicVisualizer extends Component {
@@ -30,6 +36,40 @@ export class LogicVisualizer extends Component {
 		this.onDisable(() => setLabelsEnabled(false));
 
 		const config = playerData.config.get().visuals.logicDebug;
+
+		// boxes, as Roblox draws only a limited number of Highlights at once
+		const highlights = new Map<GenericBlockLogic, { readonly box: BoxHandleAdornment; shown?: HighlightedType }>();
+		const setHighlight = (block: GenericBlockLogic, shown: HighlightedType | undefined) => {
+			let highlight = highlights.get(block);
+			if (highlight?.shown === shown) return;
+
+			if (!highlight) {
+				const part = block.instance?.PrimaryPart;
+				if (!part) return;
+
+				const [center, size] = block.instance.GetBoundingBox();
+				const box = Element.create("BoxHandleAdornment", {
+					Name: "Highlight",
+					Adornee: part,
+					CFrame: part.CFrame.ToObjectSpace(center),
+					Size: size.add(Vector3.one.mul(0.05)),
+					Parent: parent,
+				});
+				highlights.set(block, (highlight = { box }));
+			}
+
+			highlight.shown = shown;
+			highlight.box.Visible = shown !== undefined;
+			if (!shown) return;
+
+			const { color, alpha } = shown === "GARBAGE" ? config.GARBAGE : config.AVAILATER;
+			highlight.box.Color3 = color;
+			highlight.box.Transparency = 1 - alpha * (1 - HIGHLIGHT_TRANSPARENCY[shown]);
+		};
+		this.onDisable(() => {
+			for (const [block] of highlights) setHighlight(block, undefined);
+		});
+
 		const color = "FFFFFF";
 		const applyColor = (val: string, color: string) => {
 			return `<font color = "#${color}">${val}</font>`;
@@ -43,6 +83,9 @@ export class LogicVisualizer extends Component {
 					? config.numberPositive.color.ToHex()
 					: config.numberNegative.color.ToHex();
 		};
+		// a TextLabel's Text must stay under 200000 characters or the assignment throws
+		const maxValueLength = 20_000;
+		const maxLabelLength = 199_000;
 		const formatDebugInfo = (info: DebugInfo) => {
 			// The sentinels carry no value; the type name is the text.
 			switch (info.type) {
@@ -58,17 +101,23 @@ export class LogicVisualizer extends Component {
 			if (value === undefined) return info.label;
 
 			let formatted = tostring(value);
+			if (formatted.size() > maxValueLength) {
+				formatted = `${formatted.sub(1, maxValueLength)}... (${formatted.size()} characters)`;
+			}
+			if (typeIs(value, "string")) formatted = Strings.sanitizeRichText(formatted);
 			switch (info.type) {
 				case "bool":
 					formatted = applyColor(formatted, (value === true ? config.true : config.false).color.ToHex());
 					break;
+				// a config curve stores a NumberSequence or ColorSequence under these types, shown uncolored
 				case "number": {
-					formatted = applyColor(formatted, colorNumber(value as number));
+					if (!typeIs(value, "number")) break;
+					formatted = applyColor(formatted, colorNumber(value));
 					break;
 				}
 				case "color": {
-					if (!config.colorAsColor) break;
-					formatted = applyColor(formatted, (value as Color3).ToHex());
+					if (!config.colorAsColor || !typeIs(value, "Color3")) break;
+					formatted = applyColor(formatted, value.ToHex());
 					break;
 				}
 				case "vector3": {
@@ -95,8 +144,15 @@ export class LogicVisualizer extends Component {
 					return label;
 				});
 
-				const info = block.getDebugInfo(ctx).map((i) => formatDebugInfo(i));
-				label.Label.Text = info.join("\n");
+				const info = block.getDebugInfo(ctx);
+				const isOutputting = (kind: HighlightedType) => info.any((i) => i.kind === "output" && i.type === kind);
+				setHighlight(
+					block,
+					isOutputting("GARBAGE") ? "GARBAGE" : isOutputting("AVAILABLELATER") ? "AVAILABLELATER" : undefined,
+				);
+
+				const text = info.map((i) => formatDebugInfo(i)).join("\n");
+				label.Label.Text = text.size() > maxLabelLength ? text.sub(1, maxLabelLength) : text;
 			}
 		};
 		this.event.subscribeRegistration(() => runner.onAfterTick(tick));

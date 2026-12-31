@@ -3,10 +3,12 @@
   Reads a Roblox place file (`.rbxl`) and a `structure.json` manifest.
   It finds the instances specified in the manifest within the place file
   and serializes them back into individual .rbxm/.rbxmx model files.
+  Everything is serialized on every run, but only files whose contents differ are written.
 ]]
 
 -- Required modules
 local fs = require("@lune/fs")
+local process = require("@lune/process")
 local roblox = require("@lune/roblox")
 local serde = require("@lune/serde")
 local shared = require("./_shared")
@@ -22,13 +24,19 @@ local CONFIG = {
 	ManifestPath = "./lune/structure.json",
 
 	-- Path to the input .rbxl file from which models will be extracted
-	InputPath = "place.rbxl",
+	InputPath = process.args[1] or "place.rbxl",
+
+	-- Folder written in place of game/, with the same layout (lune/newmap.luau passes local/map)
+	OutputRoot = process.args[2],
 }
 
 --------------------------------------------------------------------------------
 -- State and Helper Functions
 --------------------------------------------------------------------------------
 local missingInstances = {}
+-- The contents of every file this run produced, by path, and the folders only such files may be in
+local outputs: { [string]: string } = {}
+local exportedFolders: { string } = {}
 local criticalErrors = shared.criticalErrors
 
 local function debugLog(message, depth)
@@ -52,7 +60,7 @@ local function ensureDirectoryExists(filePath)
 end
 
 
--- Saves a single Instance to a file, automatically determining the format (binary or XML)
+-- Serializes a single Instance for a file, automatically determining the format (binary or XML)
 local function saveInstanceToFile(instance, filePath, depth)
 	-- Check the file extension to determine if XML format should be used
 	local isXml = filePath:lower():match("%.rbxmx$")
@@ -62,8 +70,6 @@ local function saveInstanceToFile(instance, filePath, depth)
 	else
 		debugLog(`Serializing {shared.colors.BLUE}{instance:GetFullName()}{shared.colors.RESET} to {shared.colors.LIME}{filePath}{shared.colors.RESET} (binary format)`, depth)
 	end
-
-	ensureDirectoryExists(filePath)
 
 	if instance:IsA("Model") and instance.PrimaryPart then
 		instance.WorldPivotData = nil
@@ -85,16 +91,67 @@ local function saveInstanceToFile(instance, filePath, depth)
 	)
 	if not success then return false end
 
-	success, _ = shared.protectedCall(fs.writeFile, "Failed to write file " .. filePath, filePath, data)
-	return success
+	outputs[(filePath:gsub("//+", "/"))] = data
+	return true
+end
+
+-- Deletes the files in `dir` that this run did not produce, and the folders left empty; returns whether `dir` is empty
+local function removeLeftovers(dir: string): boolean
+	local empty = true
+	for _, name in fs.readDir(dir) do
+		local path = `{dir}/{name}`
+		if fs.isDir(path) then
+			if removeLeftovers(path) then
+				fs.removeDir(path)
+			else
+				empty = false
+			end
+		elseif outputs[path] then
+			empty = false
+		else
+			log(`Removing {shared.colors.LIME}{path}{shared.colors.RESET}`)
+			fs.removeFile(path)
+		end
+	end
+	return empty
+end
+
+local function writeOutputs()
+	-- before writing, so that a name changed only in case is written anew, as Windows would keep the old one
+	for _, folder in exportedFolders do
+		if fs.isDir(folder) then
+			shared.protectedCall(removeLeftovers, "Failed to clean folder " .. folder, folder)
+		end
+	end
+
+	local total, written = 0, 0
+	for path, data in outputs do
+		total += 1
+		if fs.isFile(path) and fs.readFile(path) == data then continue end
+
+		log(`Writing {shared.colors.LIME}{path}{shared.colors.RESET}`)
+		ensureDirectoryExists(path)
+		if shared.protectedCall(fs.writeFile, "Failed to write file " .. path, path, data) then written += 1 end
+	end
+	log(`{written} of {total} files changed`)
 end
 
 type InstanceProps = shared.InstanceProps
 type Manifest = shared.Manifest;
 
-local function saveProps(instance: Instance, filePath: string, depth: number)
+local function stripAttributes(instance: Instance, names: { string }?)
+	for _, name in names or {} do
+		if instance:GetAttribute(name) ~= nil then
+			debugLog(`Not saving attribute {name} of {instance.Name}`, 1)
+			instance:SetAttribute(name, nil)
+		end
+	end
+end
+
+local function saveProps(instance: Instance, filePath: string, depth: number, strip: { string }?)
 	local clone = instance:Clone();
 	clone:ClearAllChildren()
+	stripAttributes(clone, strip)
 	saveInstanceToFile(clone, filePath, depth + 1)
 	clone:Destroy()
 end
@@ -118,9 +175,7 @@ local function processNode(name: string, node: InstanceProps, parentInstance: ro
 
 	if node.kind then
 		if node.kind.kind == 'folder' then
-			if fs.isDir(node.kind.root) then
-				fs.removeDir(node.kind.root)
-			end
+			table.insert(exportedFolders, node.kind.root)
 
 			local root = #childInstance:GetFullName() + 1;
 			local function processFoldered(parentInstance: roblox.Instance, depth: number)
@@ -136,7 +191,7 @@ local function processNode(name: string, node: InstanceProps, parentInstance: ro
 			processFoldered(childInstance, depth)
 
 			if node.kind.props then
-				saveProps(childInstance, node.kind.props, depth)
+				saveProps(childInstance, node.kind.props, depth, node.stripAttributes)
 			end
 			return
 		end
@@ -145,7 +200,12 @@ local function processNode(name: string, node: InstanceProps, parentInstance: ro
 	if node.path then
 		-- if has both path and children, save only properties
 		if node.children then
-			saveProps(childInstance, node.path, depth)
+			saveProps(childInstance, node.path, depth, node.stripAttributes)
+		elseif node.stripAttributes then
+			local clone = childInstance:Clone()
+			stripAttributes(clone, node.stripAttributes)
+			saveInstanceToFile(clone, node.path, depth + 1)
+			clone:Destroy()
 		else
 			saveInstanceToFile(childInstance, node.path, depth + 1)
 		end
@@ -166,6 +226,9 @@ local function main()
 	if not manifestJson then
 		shared.logError("Failed to read manifest file '" .. CONFIG.ManifestPath .. "': " .. tostring(readErr))
 		return false
+	end
+	if CONFIG.OutputRoot then
+		manifestJson = manifestJson:gsub('"%./game/', function() return `"./{CONFIG.OutputRoot}/` end)
 	end
 
 	local success, manifest: Manifest = shared.protectedCall(serde.decode, "Failed to parse manifest JSON", "json", manifestJson)
@@ -189,6 +252,12 @@ local function main()
 	for name, props in pairs(manifest.game) do
 		processNode(name, props, dataModel, 0)
 	end
+
+	-- an instance that failed to serialize would have its file deleted as a leftover
+	if #criticalErrors > 0 then return false end
+
+	-- 4. Writing what changed
+	writeOutputs()
 
 	return #criticalErrors == 0
 end

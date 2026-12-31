@@ -1,5 +1,5 @@
 import { RunService } from "@rbxts/services";
-import { Materials } from "engine/shared/data/Materials";
+import { GameMaterials } from "engine/shared/data/Materials";
 import { BlockManager } from "shared/building/BlockManager";
 import { EffectBase } from "shared/effects/EffectBase";
 import { CustomRemotes } from "shared/Remotes";
@@ -11,6 +11,8 @@ type Args = {
 	readonly intensity: number; // 0–1, where 1 = ignition threshold
 	// Read only at intensity 0: seconds to restore the original colour; absent = ignition.
 	readonly fadeTime?: number;
+	// Glows whatever its material
+	readonly anyMaterial?: boolean;
 };
 
 /** Part's original look, restored as the block cools below full heat. */
@@ -34,7 +36,7 @@ type Glow = {
 	cooldownRate?: number;
 };
 
-const HOT_COLOR = new Color3(1, 0.2, 0);
+const HOT_COLOR = new Color3(1, 0.34, 0); // a black body at 1300 K
 const LIGHT_COLOR = new Color3(1, 0.7, 0.2);
 const CHAR_COLOR = Color3.fromRGB(25, 25, 25); // burnt-black left behind once a block catches fire
 const HEAT_RATE = 3; // intensity units per second when heating up
@@ -55,18 +57,22 @@ export class HeatGlowEffect extends EffectBase<Args> {
 		super(creator, "heat_glow_effect");
 
 		if (RunService.IsClient()) {
-			CustomRemotes.damageSystem.broken.invoked.Connect((block) => this.removeBlock(block));
+			CustomRemotes.damageSystem.broken.invoked.Connect((block) => {
+				if (block) this.removeBlock(block);
+			});
 		}
 	}
 
-	override justRun({ block, intensity, fadeTime }: Args): void {
+	override justRun({ block, intensity, fadeTime, anyMaterial }: Args): void {
 		if (!RunService.IsClient()) return;
 		if (!block || this.burnedBlocks.has(block)) return;
+		// cooling and charring still run, so a block glowing when the setting changes gets its look back
+		if (!this.shown && intensity > 0) return;
 
 		const material = BlockManager.manager.material.get(block);
 		if (!material) return;
-		const thermal = Materials.Properties[material.Name]?.thermalProperties;
-		if (!(thermal?.heatGlow ?? false)) return;
+		const thermal = GameMaterials.get(material).thermal;
+		if (!(anyMaterial || thermal?.heatGlow)) return;
 
 		let glow = this.glows.get(block);
 		if (!glow) {

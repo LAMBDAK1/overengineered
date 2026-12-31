@@ -1,26 +1,74 @@
 import { MessagingService, Players, RunService, ServerStorage } from "@rbxts/services";
 import { ComponentKeyedChildren } from "engine/shared/component/ComponentKeyedChildren";
 import { HostedService } from "engine/shared/di/HostedService";
-import { Lock } from "engine/shared/fixes/Lock";
+import { KeyedLock, Lock } from "engine/shared/fixes/Lock";
 import { Strings } from "engine/shared/fixes/String.propmacro";
 import { PlayerRank } from "engine/shared/PlayerRank";
 import { PlayerWatcher } from "engine/shared/PlayerWatcher";
 import { t } from "engine/shared/t";
-import { isNotAdmin_AutoBanned } from "server/BanAdminExploiter";
+import { AdminCommands } from "server/BanAdminExploiter";
 import { ServerSlotRequestController } from "server/building/ServerSlotRequestController";
-import { ExternalDatabase } from "server/database/ExternalDatabase";
-import { PlayerBanned, ServerError } from "server/database/PlayerDatabase";
+import { ExternalDatabase, PlayerBan, PlayerBanned } from "server/database/ExternalDatabase";
+import { ServerError } from "server/database/PlayerDatabase";
+import { Fling } from "server/Fling";
+import { Kafka } from "server/kafka/Kafka";
 import { asPlayerId } from "server/PlayerId";
 import { ServerPlayerController } from "server/ServerPlayerController";
 import { ServerPlayerDataRemotesController } from "server/ServerPlayerDataRemotesController";
+import { Smite } from "server/Smite";
 import { CustomRemotes } from "shared/Remotes";
 import { TagUtils } from "shared/utils/TagUtils";
+import type { AchievementController } from "server/AchievementController";
+import type { AnnouncementController } from "server/AnnouncementController";
+import type { BuildNumbers } from "server/database/BuildNumbers";
+import type { DatabaseLoader } from "server/database/ExternalDatabaseLoader";
 import type { PlayerDatabase, PlayerDatabaseData } from "server/database/PlayerDatabase";
 import type { SlotDatabase } from "server/database/SlotDatabase";
+import type { PlayModeController } from "server/modes/PlayModeController";
 import type { SharedPlots } from "shared/building/SharedPlots";
 import type { PlayerInitResponse } from "shared/Remotes";
 
 const PENDING_TOPIC = "PENDING"; // Another server wrote this player id's row upstream; whoever holds them pulls it
+
+/** How long the server sees a banned player charred before the ban removes them */
+const smiteBeforeBanSeconds = 2;
+/** One ban at a time per target: a ban yields between the smite and BanAsync */
+const banLocks = new KeyedLock<number>();
+
+const secondsToText = (msuntil: number): string => {
+	const intervals = [
+		{ label: "year", seconds: 31536000 },
+		{ label: "month", seconds: 2592000 },
+		{ label: "day", seconds: 86400 },
+		{ label: "hour", seconds: 3600 },
+		{ label: "minute", seconds: 60 },
+		{ label: "second", seconds: 1 },
+	];
+
+	const seconds = (msuntil - DateTime.now().UnixTimestampMillis) / 1000;
+	for (const interval of intervals) {
+		const count = math.floor(seconds / interval.seconds);
+		if (count >= 1) {
+			return `${count} ${interval.label}${count !== 1 ? "s" : ""} left`;
+		}
+	}
+
+	return "ඞ";
+};
+
+const banKickMessage = (ban: Omit<PlayerBan, "soft"> & { readonly soft?: boolean }): string => {
+	const left = ban.until !== undefined ? `\n${secondsToText(ban.until)}` : "";
+	const permanently = ban.until !== undefined ? "" : "permanently ";
+	if (!ban.soft) return `You are ${permanently}banned!\n${ban.reason}${left}`;
+	return `You are ${permanently}banned from public servers. You can still play on private servers.\n${ban.reason}${left}`;
+};
+
+/** For a ban handed over with pending changes: the backend's read of the row decides this on join */
+const banApplies = (ban: PlayerBan): boolean => {
+	if (ban.until !== undefined && ban.until <= DateTime.now().UnixTimestampMillis) return false;
+	// a private server has an id, and so does a reserved one; only a public server has none
+	return !ban.soft || game.PrivateServerId === "";
+};
 
 const toDataResponse = (row: PlayerDatabaseData): PlayerDataResponse => ({
 	settings: row.settings,
@@ -40,6 +88,7 @@ export class ServerPlayersController extends HostedService {
 		@inject blockList: BlockList,
 		@inject sharedPlots: SharedPlots,
 		@inject di: DIContainer,
+		@inject announcements: AnnouncementController,
 	) {
 		super();
 
@@ -68,8 +117,48 @@ export class ServerPlayersController extends HostedService {
 					).PlayerGui;
 				};
 
+				const refuse = (err: unknown): Response<PlayerInitResponse> => {
+					if (t.typeCheck(err, PlayerBanned)) {
+						const data = err;
+						if (!data.reason.contains("bye bye")) {
+							Kafka.reportSystemKick(player.UserId, `banned in their player row: ${data.reason}`);
+							player.Kick(banKickMessage(data));
+							return { success: false, message: "ban haha" };
+						}
+
+						shadowBan();
+						return { success: false, message: "no" };
+					}
+
+					let msg: string;
+					if (t.typeCheck(err, ServerError)) {
+						msg =
+							err.message ??
+							`The server is currently unavailable, try again later. Error code ${err.errorCode}`;
+					} else {
+						msg = "The server is currently unavailable, try again later.";
+					}
+
+					Kafka.reportSystemKick(player.UserId, `could not load their data: ${msg}`);
+					player.Kick(msg);
+					return { success: false, message: msg };
+				};
+
+				// a banned player's row is a ban instead, so this goes before the plot and the player's controller
+				try {
+					players.get(player.UserId);
+				} catch (err) {
+					return refuse(err);
+				}
+				// the load yields
+				if (player.Parent !== Players) return { success: false, message: "left" };
+
 				const cresult = initPlayerLock.execute((): Response<{ controller: ServerPlayerController }> => {
 					if (controllers.getAll().has(player.UserId)) {
+						Kafka.reportSystemKick(
+							player.UserId,
+							"joined while already having a controller on this server",
+						);
 						task.spawn(() => player.Kick("hi  i like your hair"));
 						controllers.remove(player.UserId);
 
@@ -96,11 +185,16 @@ export class ServerPlayersController extends HostedService {
 							.groupBy((c) => c.ownerId.get() ?? -1)
 							.filter((k, c) => k !== -1 && c.size() > 1);
 						for (const [id] of duplicates) {
+							Kafka.reportSystemKick(id, "owned more than one plot");
 							Players.GetPlayerByUserId(id)?.Kick();
 						}
 
 						plot = sharedPlots.plots.find((p) => p.ownerId.get() === undefined);
 						if (!plot) {
+							Kafka.reportError(
+								"script",
+								"No free plot for a joining player: kicking everyone on the server",
+							);
 							task.spawn(() => {
 								while (true as boolean) {
 									task.wait();
@@ -133,8 +227,20 @@ export class ServerPlayersController extends HostedService {
 				let data;
 				try {
 					data = players.get(player.UserId) ?? {};
-					// after the row loads, so this applies to it rather than racing it; reaches the client as an update
-					task.spawn(() => this.pullPendingChanges(player.UserId));
+					task.spawn(() => {
+						// a returning player's row comes from the datastore, and only the backend's answers with the ban
+						const { banned } = ExternalDatabase.GetPlayer(player.UserId);
+						if (player.Parent !== Players) return;
+						if (banned) {
+							refuse(banned);
+							return;
+						}
+
+						// after the row loads, so this applies to it rather than racing it; reaches the client as an update
+						this.pullPendingChanges(player.UserId);
+					});
+					Kafka.publish("game.join_leave", { userId: player.UserId, joined: true });
+					Kafka.startSession(player.UserId);
 
 					return {
 						success: true,
@@ -142,63 +248,26 @@ export class ServerPlayersController extends HostedService {
 						data: toDataResponse(data),
 					};
 				} catch (err) {
-					if (t.typeCheck(err, PlayerBanned)) {
-						const secondsToText = (msuntil: number): string => {
-							const intervals = [
-								{ label: "year", seconds: 31536000 },
-								{ label: "month", seconds: 2592000 },
-								{ label: "day", seconds: 86400 },
-								{ label: "hour", seconds: 3600 },
-								{ label: "minute", seconds: 60 },
-								{ label: "second", seconds: 1 },
-							];
-
-							const seconds = (msuntil - DateTime.now().UnixTimestampMillis) / 1000;
-							for (const interval of intervals) {
-								const count = math.floor(seconds / interval.seconds);
-								if (count >= 1) {
-									return `${count} ${interval.label}${count !== 1 ? "s" : ""} left`;
-								}
-							}
-
-							return "ඞ";
-						};
-
-						const data = err;
-						if (!data.reason.contains("bye bye")) {
-							player.Kick(
-								`You are ${data.until ? "" : "permanently "}banned!\n${data.reason}${data.until && `\n${secondsToText(data.until)}`}`,
-							);
-							return { success: false, message: "ban haha" };
-						}
-
-						shadowBan();
-						return { success: false, message: "no" };
-					}
-
-					let msg: string;
-					if (t.typeCheck(err, ServerError)) {
-						msg =
-							err.message ??
-							`The server is currently unavailable, try again later. Error code ${err.errorCode}`;
-					} else {
-						msg = "The server is currently unavailable, try again later.";
-					}
-
-					player.Kick(msg);
-					return { success: false, message: msg };
+					return refuse(err);
 				}
 			}),
 		);
 		this.event.subscribeRegistration(() =>
-			CustomRemotes.admin.adminDataFor.subscribe((sender, playerId): Response<PlayerInitResponse> => {
-				if (isNotAdmin_AutoBanned(sender, "adminDataFor")) {
-					return { success: false, message: "no" };
-				}
-
+			AdminCommands.register("dataFor", (sender, playerId): Response<PlayerInitResponse> => {
 				const controller = this.controllers.get(sender.UserId);
 				if (!controller) {
 					return { success: false, message: "you are LITERALLY offline" };
+				}
+
+				let row: PlayerDatabaseData;
+				try {
+					row = players.get(playerId);
+				} catch (err) {
+					if (!t.typeCheck(err, PlayerBanned)) return { success: false, message: tostring(err) };
+					return {
+						success: false,
+						message: `${playerId} is banned (${err.reason}), and their saves can't be opened until they are unbanned`,
+					};
 				}
 
 				const scope = di.beginScope((builder) => {
@@ -216,57 +285,77 @@ export class ServerPlayersController extends HostedService {
 						scope.resolve<BlockList>(),
 						scope.resolve<PlayerDatabase>(),
 						scope.resolve<SlotDatabase>(),
+						scope.resolve<DatabaseLoader>(),
+						scope.resolve<BuildNumbers>(),
+						scope.resolve<PlayModeController>(),
+						scope.resolve<AchievementController>(),
 					),
 				);
 
 				return {
 					success: true,
 					remotes: spdrc.remotesFolder,
-					data: toDataResponse(players.get(playerId) ?? {}),
+					data: toDataResponse(row),
 				};
 			}),
 		);
 
 		this.event.subscribeRegistration(() =>
 			PlayerWatcher.onQuit((player) => {
+				// ignore a player turned away at init, whose join was never reported
+				if (this.controllers.get(player.UserId) !== undefined) {
+					Kafka.publish("game.join_leave", {
+						userId: player.UserId,
+						joined: false,
+						session: Kafka.takeSession(player.UserId),
+					});
+				}
 				controllers.remove(player.UserId);
 			}),
 		);
 
 		this.event.subscribeRegistration(() =>
-			CustomRemotes.admin.adminBanPlayer.subscribe(
-				(invoker, { plrID, displayReason, privateReason, duration }): Response => {
-					if (isNotAdmin_AutoBanned(invoker, "adm_ban_player"))
-						return { success: false, message: "Not an admin" };
-					if (PlayerRank.isDevById(plrID) || PlayerRank.isModById(plrID)) {
-						return { success: false, message: "Refused: staff" };
-					}
-					// BanAsync: -1 is permanent, 0 and every other negative is invalid
-					if (!typeIs(duration, "number") || (duration !== -1 && !(duration >= 1 && duration % 1 === 0))) {
-						return { success: false, message: `Invalid duration ${duration}` };
-					}
+			AdminCommands.register("ban", (invoker, { plrID, displayReason, privateReason, duration }): Response => {
+				if (PlayerRank.isDevById(plrID) || PlayerRank.isModById(plrID)) {
+					return { success: false, message: "Refused: staff" };
+				}
+				// BanAsync: -1 is permanent, 0 and every other negative is invalid
+				if (duration !== -1 && !(duration >= 1 && duration % 1 === 0)) {
+					return { success: false, message: `Invalid duration ${duration}` };
+				}
+
+				return banLocks.execute(plrID, () => {
+					const target = Players.GetPlayerByUserId(plrID);
+					if (target && Smite.smite(target)) task.wait(smiteBeforeBanSeconds);
 
 					const shown = duration === -1 ? "Permanent" : Strings.prettyTime(duration);
 					const [ok, err] = pcall(() =>
 						Players.BanAsync({
 							UserIds: [plrID],
-							DisplayReason: `Reason:${displayReason ?? "No reason was given"}\nDuration:${shown}`,
-							PrivateReason: privateReason ?? "No reason was given",
+							DisplayReason: `Reason:${displayReason}\nDuration:${shown}`,
+							PrivateReason: privateReason,
 							Duration: duration,
 						}),
 					);
 					if (!ok) return { success: false, message: `BanAsync failed: ${err}` };
 
+					if (target) announcements.chat(`${target.Name} was banned.`);
+					Kafka.publish("game.player_ban", {
+						userId: plrID,
+						source: "admin",
+						by: invoker.UserId,
+						displayReason: Kafka.truncate(displayReason, 1000),
+						privateReason: Kafka.truncate(privateReason, 1000),
+						until: duration === -1 ? undefined : DateTime.now().UnixTimestampMillis + duration * 1000,
+					});
 					return { success: true };
-				},
-			),
+				});
+			}),
 		);
 		this.event.subscribeRegistration(() =>
-			CustomRemotes.admin.adminUnbanPlayer.subscribe((invoker, { plrID }): Response => {
-				if (isNotAdmin_AutoBanned(invoker, "adm_unban_player"))
-					return { success: false, message: "Not an admin" };
+			AdminCommands.register("unban", (invoker, { plrID }): Response => {
 				// UnbanAsync's behaviour is undefined for an id that is not a positive integer
-				if (!typeIs(plrID, "number") || !(plrID >= 1 && plrID % 1 === 0)) {
+				if (!(plrID >= 1 && plrID % 1 === 0)) {
 					return { success: false, message: `Invalid player id ${plrID}` };
 				}
 
@@ -274,13 +363,12 @@ export class ServerPlayersController extends HostedService {
 				const [ok, err] = pcall(() => Players.UnbanAsync({ UserIds: [plrID], ApplyToUniverse: true }));
 				if (!ok) return { success: false, message: `UnbanAsync failed: ${err}` };
 
+				Kafka.publish("game.player_unban", { userId: plrID, source: "admin", by: invoker.UserId });
 				return { success: true };
 			}),
 		);
 		this.event.subscribeRegistration(() =>
-			CustomRemotes.admin.adminGrantBlock.subscribe((invoker, { plrID, blockId, limit }): Response => {
-				if (isNotAdmin_AutoBanned(invoker, "adm_grant_block"))
-					return { success: false, message: "Not an admin" };
+			AdminCommands.register("grantBlock", (invoker, { plrID, blockId, limit }): Response => {
 				if (!blockList.blocks[blockId as BlockId])
 					return { success: false, message: `Unknown block id ${blockId}` };
 
@@ -292,21 +380,49 @@ export class ServerPlayersController extends HostedService {
 			}),
 		);
 		this.event.subscribeRegistration(() =>
-			CustomRemotes.admin.adminKickPlayer.subscribe(
-				(invoker, { plrID, displayReason, privateReason }): Response => {
-					if (isNotAdmin_AutoBanned(invoker, "adm_kick_player"))
-						return { success: false, message: "Not an admin" };
-					if (PlayerRank.isDevById(plrID) || PlayerRank.isModById(plrID)) {
-						return { success: false, message: "Refused: staff" };
-					}
+			AdminCommands.register("kick", (invoker, { plrID, displayReason, privateReason }): Response => {
+				if (PlayerRank.isDevById(plrID) || PlayerRank.isModById(plrID)) {
+					return { success: false, message: "Refused: staff" };
+				}
 
-					const player = Players.GetPlayerByUserId(plrID);
-					if (!player) return { success: false, message: `${plrID} is not on this server` };
+				const player = Players.GetPlayerByUserId(plrID);
+				if (!player) return { success: false, message: `${plrID} is not on this server` };
 
-					player.Kick(`Reason: ${displayReason}`);
-					return { success: true };
-				},
-			),
+				player.Kick(`Reason: ${displayReason}`);
+				Kafka.publish("game.player_kick", {
+					userId: plrID,
+					source: "admin",
+					by: invoker.UserId,
+					displayReason: Kafka.truncate(displayReason, 1000),
+					privateReason: Kafka.truncate(privateReason, 1000),
+				});
+				return { success: true };
+			}),
+		);
+
+		this.event.subscribeRegistration(() =>
+			AdminCommands.register("fling", (invoker, { plrID, speed }): Response => {
+				if (speed !== speed) return { success: false, message: "Invalid fling" };
+
+				const player = Players.GetPlayerByUserId(plrID);
+				if (!player) return { success: false, message: `${plrID} is not on this server` };
+
+				if (!Fling.fling(player, speed)) return { success: false, message: `${player.Name} has no character` };
+				return { success: true };
+			}),
+		);
+		this.event.subscribeRegistration(() =>
+			AdminCommands.register("smite", (invoker, { plrID }): Response => {
+				if (PlayerRank.isDevById(plrID) || PlayerRank.isModById(plrID)) {
+					return { success: false, message: "Refused: staff" };
+				}
+
+				const player = Players.GetPlayerByUserId(plrID);
+				if (!player) return { success: false, message: `${plrID} is not on this server` };
+				if (!Smite.smite(player)) return { success: false, message: `${player.Name} has no character` };
+
+				return { success: true };
+			}),
 		);
 
 		game.BindToClose(() => {
@@ -361,6 +477,10 @@ export class ServerPlayersController extends HostedService {
 
 		const applied = this.players.applyPendingChanges(userId);
 		if (applied?.blocks !== undefined) CustomRemotes.updateBlockLimits.send(player, applied.blocks);
+		if (t.typeCheck(applied?.ban, PlayerBan) && banApplies(applied.ban)) {
+			Kafka.reportSystemKick(userId, `banned in their player row: ${applied.ban.reason}`);
+			player.Kick(banKickMessage(applied.ban));
+		}
 
 		return true;
 	}

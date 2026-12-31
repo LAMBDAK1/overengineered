@@ -11,7 +11,7 @@
       <token name="LevelOfDetail">0</token>
       <CoordinateFrame name="ModelMeshCFrame">
         <X>0</X>
-        <Y>0</Y>
+        <Y>48</Y>
         <Z>0</Z>
         <R00>1</R00>
         <R01>0</R01>
@@ -37,6 +37,7 @@
       <BinaryString name="SerializedOverrides">
       </BinaryString>
       <SharedString name="SlimHash">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
+      <SharedString name="SlimNormalizationData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
       <int64 name="SourceAssetId">-1</int64>
       <BinaryString name="Tags"></BinaryString>
       <OptionalCoordinateFrame name="WorldPivotData">
@@ -59,7 +60,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>121.70171</X>
-          <Y>-16379.632</Y>
+          <Y>-16331.632</Y>
           <Z>178.77011</Z>
           <R00>-1.0000004</R00>
           <R01>0.0006269394</R01>
@@ -251,7 +252,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>123.74169</X>
-            <Y>-16379.632</Y>
+            <Y>-16331.632</Y>
             <Z>178.77045</Z>
             <R00>1</R00>
             <R01>0</R01>
@@ -394,7 +395,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>121.24185</X>
-            <Y>-16379.632</Y>
+            <Y>-16331.632</Y>
             <Z>178.77045</Z>
             <R00>1</R00>
             <R01>0</R01>
@@ -557,7 +558,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>122.89757</X>
-            <Y>-16380.633</Y>
+            <Y>-16332.633</Y>
             <Z>178.75977</Z>
             <R00>0</R00>
             <R01>0</R01>
@@ -658,7 +659,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>122.898834</X>
-            <Y>-16378.633</Y>
+            <Y>-16330.633</Y>
             <Z>178.76367</Z>
             <R00>0</R00>
             <R01>0</R01>
@@ -759,7 +760,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>123.35958</X>
-            <Y>-16379.633</Y>
+            <Y>-16331.633</Y>
             <Z>178.76132</Z>
             <R00>1</R00>
             <R01>0</R01>
@@ -860,7 +861,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>122.89757</X>
-            <Y>-16379.631</Y>
+            <Y>-16331.631</Y>
             <Z>177.76132</Z>
             <R00>0</R00>
             <R01>0</R01>
@@ -961,7 +962,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>122.898834</X>
-            <Y>-16379.635</Y>
+            <Y>-16331.635</Y>
             <Z>179.76132</Z>
             <R00>0</R00>
             <R01>0</R01>
@@ -1062,7 +1063,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>121.38409</X>
-            <Y>-16379.632</Y>
+            <Y>-16331.632</Y>
             <Z>178.77039</Z>
             <R00>1</R00>
             <R01>0</R01>
@@ -1164,7 +1165,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>122.367</X>
-          <Y>-16379.633</Y>
+          <Y>-16331.633</Y>
           <Z>178.769</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -1295,7 +1296,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>122.30914</X>
-          <Y>-16379.629</Y>
+          <Y>-16331.629</Y>
           <Z>178.76645</Z>
           <R00>1.0000002</R00>
           <R01>0.00041195974</R01>
@@ -1420,7 +1421,36 @@
           <Z>0</Z>
         </Vector3>
       </Properties>
-      <Item class="Decal" referent="17">
+      <Item class="WeldConstraint" referent="17">
+        <Properties>
+          <string name="Name">WeldConstraint</string>
+          <BinaryString name="AttributesSerialize"></BinaryString>
+          <CoordinateFrame name="CFrame0">
+            <X>0.057891846</X>
+            <Y>-0.00390625</Y>
+            <Z>0.0029296875</Z>
+            <R00>-0.99999976</R00>
+            <R01>-0.00062686874</R01>
+            <R02>-0.00041195969</R02>
+            <R10>-0.00041195916</R10>
+            <R11>-0.0000009594012</R11>
+            <R12>1</R12>
+            <R20>-0.00062686903</R20>
+            <R21>0.9999999</R21>
+            <R22>0.00000070115686</R22>
+          </CoordinateFrame>
+          <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
+          <Ref name="Part0Internal">16</Ref>
+          <Ref name="Part1Internal">4</Ref>
+          <bool name="DefinesCapabilities">false</bool>
+          <BinaryString name="SerializedOverrides">
+          </BinaryString>
+          <int64 name="SourceAssetId">-1</int64>
+          <int name="State">3</int>
+          <BinaryString name="Tags"></BinaryString>
+        </Properties>
+      </Item>
+      <Item class="Decal" referent="18">
         <Properties>
           <string name="Name">Electronic circuit pattern</string>
           <BinaryString name="AttributesSerialize"></BinaryString>
@@ -1481,35 +1511,6 @@
           <int name="ZIndex">1</int>
         </Properties>
       </Item>
-      <Item class="WeldConstraint" referent="18">
-        <Properties>
-          <string name="Name">WeldConstraint</string>
-          <BinaryString name="AttributesSerialize"></BinaryString>
-          <CoordinateFrame name="CFrame0">
-            <X>0.057891846</X>
-            <Y>-0.00390625</Y>
-            <Z>0.0029296875</Z>
-            <R00>-0.99999976</R00>
-            <R01>-0.00062686874</R01>
-            <R02>-0.00041195969</R02>
-            <R10>-0.00041195916</R10>
-            <R11>-0.0000009594012</R11>
-            <R12>1</R12>
-            <R20>-0.00062686903</R20>
-            <R21>0.9999999</R21>
-            <R22>0.00000070115686</R22>
-          </CoordinateFrame>
-          <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
-          <Ref name="Part0Internal">16</Ref>
-          <Ref name="Part1Internal">4</Ref>
-          <bool name="DefinesCapabilities">false</bool>
-          <BinaryString name="SerializedOverrides">
-          </BinaryString>
-          <int64 name="SourceAssetId">-1</int64>
-          <int name="State">3</int>
-          <BinaryString name="Tags"></BinaryString>
-        </Properties>
-      </Item>
     </Item>
     <Item class="UnionOperation" referent="4">
       <Properties>
@@ -1528,7 +1529,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>122.367035</X>
-          <Y>-16379.633</Y>
+          <Y>-16331.633</Y>
           <Z>178.76933</Z>
           <R00>-1.0000006</R00>
           <R01>-0.00000011187512</R01>

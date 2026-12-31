@@ -1,5 +1,6 @@
 import { InstanceBlockLogic as InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockCreation } from "shared/blocks/BlockCreation";
+import { BlockLimits } from "shared/blocks/BlockLimits";
 import type { BlockLogicFullBothDefinitions, InstanceBlockLogicArgs } from "shared/blockLogic/BlockLogic";
 import type { BlockBuildersWithoutIdAndDefaults, BlockLogicInfo } from "shared/blocks/Block";
 
@@ -35,7 +36,6 @@ const definition = {
 	output: {},
 } satisfies BlockLogicFullBothDefinitions;
 
-export type { Logic as WheelBlockLogic };
 class Logic extends InstanceBlockLogic<typeof definition> {
 	constructor(block: InstanceBlockLogicArgs) {
 		super(definition, block);
@@ -57,7 +57,7 @@ class Logic extends InstanceBlockLogic<typeof definition> {
 
 			for (const collider of colliders) {
 				collider.CustomPhysicalProperties = new PhysicalProperties(
-					7.5,
+					2.5,
 					frictionModifier * frictionMagic,
 					elasticityModifier * elasticityMagic,
 					100,
@@ -67,11 +67,13 @@ class Logic extends InstanceBlockLogic<typeof definition> {
 		});
 	}
 }
+export { Logic as WheelBlockLogic };
 
 const logic: BlockLogicInfo = { definition, ctor: Logic };
 const physics = {
-	impactDamageStrength: 1200,
+	impactDamageStrength: 7.5,
 	forcedDamageThreshold: 0.15,
+	rolls: true,
 	impactHeatStrength: 0.1,
 };
 
@@ -164,6 +166,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		physics,
 	},
 	militarywheelright: {
+		requirements: BlockLimits.achievements(["CARTOGRAPHER"], 'Unlocked by the achievement "Cartographer"'),
 		limitFamily: "pbrwheel",
 		cost: 5,
 		displayName: "Military Wheel (Right)",
@@ -173,6 +176,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		physics,
 	},
 	militarywheelleft: {
+		requirements: BlockLimits.achievements(["CARTOGRAPHER"], 'Unlocked by the achievement "Cartographer"'),
 		limitFamily: "pbrwheel",
 		cost: 5,
 		displayName: "Military Wheel (Left)",
@@ -182,6 +186,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		physics,
 	},
 	militarytireright: {
+		requirements: BlockLimits.achievements(["CARTOGRAPHER"], 'Unlocked by the achievement "Cartographer"'),
 		limitFamily: "pbrwheel",
 		cost: 3,
 		displayName: "Military Tire (Right)",
@@ -191,6 +196,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		physics,
 	},
 	militarytireleft: {
+		requirements: BlockLimits.achievements(["CARTOGRAPHER"], 'Unlocked by the achievement "Cartographer"'),
 		limitFamily: "pbrwheel",
 		cost: 3,
 		displayName: "Military Tire (Left)",
@@ -217,6 +223,10 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		physics,
 	},
 	aircraftwheel: {
+		requirements: BlockLimits.achievements(
+			["AIR_COURSE_EASY"],
+			'Unlocked by the achievement "Flight School Graduate"',
+		),
 		limitFamily: "pbrwheel",
 		cost: 4,
 		displayName: "Aircraft Wheel",
@@ -225,6 +235,10 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		physics,
 	},
 	aircrafttire: {
+		requirements: BlockLimits.achievements(
+			["AIR_COURSE_EASY"],
+			'Unlocked by the achievement "Flight School Graduate"',
+		),
 		limitFamily: "pbrwheel",
 		cost: 2,
 		displayName: "Aircraft Tire",

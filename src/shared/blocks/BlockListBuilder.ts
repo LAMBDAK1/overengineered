@@ -1,12 +1,16 @@
-import { RunService } from "@rbxts/services";
+import { Players, RunService } from "@rbxts/services";
 import { C2S2CRemoteFunction } from "engine/shared/event/PERemoteEvent";
 import { t } from "engine/shared/t";
 import { BlockAssertions } from "shared/blocks/BlockAssertions";
 import { BlockCreation } from "shared/blocks/BlockCreation";
 import { BlockModelValidators } from "shared/blocks/BlockModelValidators.generated";
+import { BlockWeldInitializer } from "shared/blocks/BlockWeldInitializer";
 import { PartUtils } from "shared/utils/PartUtils";
 import { TagUtils } from "shared/utils/TagUtils";
 import type { BlockBuilder, BlockCategoryPath } from "shared/blocks/Block";
+
+/** Seconds before the server answers the same player's block list fetch again */
+const FETCH_INTERVAL = 10;
 
 export namespace BlockListBuilder {
 	type RemoteBlock = Pick<Block, Exclude<keyof Block, keyof BlockBuilder>>;
@@ -17,10 +21,18 @@ export namespace BlockListBuilder {
 		Response<{ readonly blocks: { readonly [k in string]: RemoteBlock } }>
 	>("b_fetchBlocks");
 	if (RunService.IsServer()) {
-		fetchRemoteBlocks.subscribe(() => {
+		// a client fetches the list once as it loads; each answer is the whole list
+		const answeredAt = new Map<Player, number>();
+		Players.PlayerRemoving.Connect((player) => answeredAt.delete(player));
+		fetchRemoteBlocks.subscribe((player) => {
 			if (!serverBuiltBlocks) {
 				return { success: false, message: "Not initialized yet" };
 			}
+
+			const last = answeredAt.get(player);
+			if (last !== undefined && os.clock() - last < FETCH_INTERVAL)
+				return { success: false, message: "Rate limited" };
+			answeredAt.set(player, os.clock());
 
 			return { success: true, blocks: serverBuiltBlocks };
 		});
@@ -44,7 +56,12 @@ export namespace BlockListBuilder {
 				description: desc + ".", // Append period elsewise
 			};
 		};
-		builders = builders.map(process);
+		// one builder per id, the last of them: an id listed twice (the weapons, in testing) would otherwise be built
+		// twice, and its asset model is only there to take once
+		builders = builders
+			.map(process)
+			.mapToMap((b) => $tuple(b.id, b))
+			.values();
 
 		if (RunService.IsServer()) {
 			const colbox = new Instance("Part") as Part & { readonly WeldConstraint: WeldConstraint };
@@ -64,6 +81,7 @@ export namespace BlockListBuilder {
 					const category = b.modelSource.category(b, model);
 					const markerPositions = b.markerPositionsSource(b, model);
 					const weldRegions = b.weldRegionsSource(b, model);
+					const weldRegionsV46 = BlockWeldInitializer.initializeV46(b, model);
 
 					const markers = model.FindFirstChild("moduleMarkers")?.GetChildren();
 					if (markers) {
@@ -108,6 +126,7 @@ export namespace BlockListBuilder {
 						category,
 						markerPositions,
 						weldRegions,
+						weldRegionsV46,
 					});
 				}),
 			);

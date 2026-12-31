@@ -24,6 +24,10 @@ export interface SliderControlConfig {
 	readonly max: number;
 	readonly step?: number;
 	readonly inputStep?: number;
+	/** The knob sits within the track: its edge, not its centre, reaches each end */
+	readonly withinTrack?: boolean;
+	/** Where the pointer is in the pixels of the slider's own gui, for one that is not on the screen */
+	readonly pointer?: () => Vector2;
 }
 
 /** Control that represents a number via a slider. */
@@ -56,7 +60,7 @@ class _SliderControl<TAllowNull extends boolean = false> extends PartialControl<
 		const { min, max, step, inputStep } = config;
 		this.inputStep = inputStep ?? step ?? 0.01;
 
-		this.progressBar = new ProgressBarControl(this.gui, min, max, step, this.parts);
+		this.progressBar = new ProgressBarControl(this.gui, min, max, step, this.parts, config.withinTrack);
 		this.progressBar.instance.Active = true;
 		this.add(this.progressBar);
 
@@ -81,12 +85,15 @@ class _SliderControl<TAllowNull extends boolean = false> extends PartialControl<
 	private subscribeMovement() {
 		const eh = new EventHandler();
 		let startpos: number | undefined;
+		const pointer =
+			this.config.pointer ??
+			(() => new Vector2(Players.LocalPlayer.GetMouse().X, Players.LocalPlayer.GetMouse().Y));
 
 		const moveMouse = () => {
 			if (startpos === undefined) return;
 
 			if (this.progressBar.vertical) {
-				const y = this.parts.Hitbox.AbsoluteSize.Y - Players.LocalPlayer.GetMouse().Y;
+				const y = this.parts.Hitbox.AbsoluteSize.Y - pointer().Y;
 
 				let value =
 					((y - startpos) / this.parts.Hitbox.AbsoluteSize.Y) * this.value.getRange() + this.value.min;
@@ -95,7 +102,7 @@ class _SliderControl<TAllowNull extends boolean = false> extends PartialControl<
 				this.value.set(value);
 				this._moved.Fire(math.clamp(value, this.config.min, this.config.max));
 			} else {
-				const x = Players.LocalPlayer.GetMouse().X;
+				const x = pointer().X;
 
 				let value =
 					((x - startpos) / this.parts.Hitbox.AbsoluteSize.X) * this.value.getRange() + this.value.min;
@@ -107,6 +114,12 @@ class _SliderControl<TAllowNull extends boolean = false> extends PartialControl<
 		};
 
 		let st = false;
+		// a drag outlives a control destroyed under it (its popup closed mid-drag) unless dropped here, without submitting
+		this.onDisable(() => {
+			st = false;
+			startpos = undefined;
+			eh.unsubscribeAll();
+		});
 		const unsub = () => {
 			st = false;
 			startpos = undefined;

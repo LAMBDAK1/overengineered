@@ -23,6 +23,7 @@ export class ServerPlayerController extends Component {
 	readonly autosave: () => void;
 
 	readonly plotController;
+	readonly slotRequests;
 
 	constructor(
 		@inject readonly player: Player,
@@ -30,6 +31,7 @@ export class ServerPlayerController extends Component {
 		@inject playModeController: PlayModeController,
 		@inject slots: SlotDatabase,
 		@inject playerData: PlayerDatabase,
+		@inject blockList: BlockList,
 		@inject di: DIContainer,
 	) {
 		super();
@@ -67,7 +69,7 @@ export class ServerPlayerController extends Component {
 		});
 
 		this.plotController = this.parent(di.resolve<ServerPlotController>());
-		this.parent(di.resolve<ServerSlotRequestController>());
+		const slotRequests = (this.slotRequests = this.parent(di.resolve<ServerSlotRequestController>()));
 		this.parent(di.resolve<ServerBuildingRequestController>());
 
 		const blocks = di.resolve<BuildingPlot>();
@@ -80,14 +82,44 @@ export class ServerPlayerController extends Component {
 		// touching anything. Manual Save still works, because that one is asked for.
 		const autosavesEnabled = !RunService.IsStudio();
 
-		const savePlot = () => {
-			const save = playModeController.getPlayerModeById(playerId) === "build" && blocks.getBlocks().size() !== 0;
+		// Otherwise the build is lastRun's copy. While a mode switch runs the recorded mode is stale: ride start has
+		// already moved the blocks to the spawn point, and it writes lastRun before moving them
+		const plotIsTheBuild = () =>
+			!playModeController.isSwitching(playerId) &&
+			playModeController.getPlayerModeById(playerId) === "build" &&
+			blocks.getBlocks().size() !== 0;
 
-			if (save) {
-				slots.setBlocks(playerId, SlotsMeta.quitSlotIndex, BlocksSerializer.serializeToObject(blocks));
-			} else {
-				slots.setBlocksFromAnotherSlot(playerId, SlotsMeta.quitSlotIndex, SlotsMeta.lastRunSlotIndex);
+		// an empty plot has nothing to keep, and lastRun's copy may be older than the build that did not load
+		const nothingToSave = () =>
+			!playModeController.isSwitching(playerId) &&
+			playModeController.getPlayerModeById(playerId) !== "ride" &&
+			blocks.getBlocks().size() === 0;
+
+		/** `index`, or `other` while `index` holds a build that did not load; undefined while both do */
+		const writableSlot = (index: number, other: number) =>
+			[index, other].find((i) => !slotRequests.isUnloadable(i));
+
+		const savePlot = () => {
+			const index = writableSlot(SlotsMeta.quitSlotIndex, SlotsMeta.autosaveSlotIndex);
+			if (index === undefined) return;
+
+			// a half-built plot is copied from where it is being built from; an import has no such slot
+			const halfBuilt = slotRequests.halfBuilt();
+			if (halfBuilt) {
+				if (halfBuilt.from === undefined) return;
+
+				slots.setBlocksFromAnotherSlot(playerId, index, halfBuilt.from);
+				return;
 			}
+			if (nothingToSave()) return;
+
+			const save = plotIsTheBuild();
+			const layoutFrom = slotRequests.getLoadedIndex();
+
+			const written = save
+				? slots.setBlocks(playerId, index, BlocksSerializer.serializeForSave(blocks, blockList))
+				: slots.setBlocksFromAnotherSlot(playerId, index, SlotsMeta.lastRunSlotIndex);
+			if (written.ok) slotRequests.copyLayoutTo(index, layoutFrom);
 		};
 		if (autosavesEnabled) {
 			this.onDestroy(savePlot);
@@ -95,14 +127,19 @@ export class ServerPlayerController extends Component {
 
 		const autosave = () => {
 			if (!autosavesEnabled) return;
+			if (slotRequests.halfBuilt()) return; // the next one, 5 minutes later, sees the whole build
+			if (nothingToSave()) return;
+
+			const index = writableSlot(SlotsMeta.autosaveSlotIndex, SlotsMeta.quitSlotIndex);
+			if (index === undefined) return;
 			$log(`Saving ${player.Name} plot to autosave...`);
 
-			const save = playModeController.getPlayerModeById(playerId) === "build" && blocks.getBlocks().size() !== 0;
-			if (save) {
-				slots.setBlocks(playerId, SlotsMeta.autosaveSlotIndex, BlocksSerializer.serializeToObject(blocks));
-			} else {
-				slots.setBlocksFromAnotherSlot(playerId, SlotsMeta.autosaveSlotIndex, SlotsMeta.lastRunSlotIndex);
-			}
+			const save = plotIsTheBuild();
+			const layoutFrom = slotRequests.getLoadedIndex();
+			const written = save
+				? slots.setBlocks(playerId, index, BlocksSerializer.serializeForSave(blocks, blockList))
+				: slots.setBlocksFromAnotherSlot(playerId, index, SlotsMeta.lastRunSlotIndex);
+			if (written.ok) slotRequests.copyLayoutTo(index, layoutFrom);
 
 			CustomRemotes.updateSaves.send(player, playerData.get(player.UserId).slots ?? []);
 		};

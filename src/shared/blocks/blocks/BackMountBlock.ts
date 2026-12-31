@@ -6,6 +6,7 @@ import { t } from "engine/shared/t";
 import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockSynchronizer } from "shared/blockLogic/BlockSynchronizer";
 import { BlockCreation } from "shared/blocks/BlockCreation";
+import { PerspectiveService } from "shared/PerspectiveService";
 import type { BlockLogicFullBothDefinitions, InstanceBlockLogicArgs } from "shared/blockLogic/BlockLogic";
 import type { BlockBuilder } from "shared/blocks/Block";
 
@@ -46,7 +47,7 @@ const definition = {
 
 		shared: {
 			displayName: "Shared",
-			tooltip: "Allows other players to wear your back mount. It doesn't work as it used to.",
+			tooltip: "Lets other players wear your back mount. It doesn't work as it used to.",
 			types: {
 				bool: {
 					config: false,
@@ -117,6 +118,7 @@ const moveToMount = ({ block, connectToRootPart }: BackMountState) => {
 
 	// a seat weld would drag the seat's build along
 	if (humanoid.SeatPart) return;
+	if (!block.FindFirstChild("mainPart")?.FindFirstChild("BackMountAttachment")) return;
 
 	const back = getBackPart(humanoid, connectToRootPart);
 	if (!back || block.mainPart.AssemblyRootPart?.Anchored) return;
@@ -132,9 +134,7 @@ const moveToMount = ({ block, connectToRootPart }: BackMountState) => {
 			? new CFrame(target.Position).mul(rootPart.CFrame.Rotation)
 			: CFrame.lookAt(target.Position, target.Position.add(forward));
 
-	rootPart.CFrame = upright.mul(back.CFrame.ToObjectSpace(rootPart.CFrame));
-	rootPart.AssemblyLinearVelocity = Vector3.zero;
-	rootPart.AssemblyAngularVelocity = Vector3.zero;
+	PerspectiveService.teleport(rootPart, upright.mul(back.CFrame.ToObjectSpace(rootPart.CFrame)));
 };
 
 const requestWear = (state: BackMountState, wear: boolean) => {
@@ -163,7 +163,7 @@ const toggle = (state: BackMountState) => {
 };
 
 const distanceTo = (block: BackMountModel) =>
-	Players.LocalPlayer.Character?.GetPivot().Position.sub(block.GetPivot().Position).Magnitude ?? math.huge;
+	PerspectiveService.characterPosition()?.sub(block.GetPivot().Position).Magnitude ?? math.huge;
 
 const findKeyTarget = (keyCode: Enum.KeyCode) => {
 	const me = Players.LocalPlayer;

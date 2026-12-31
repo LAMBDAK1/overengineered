@@ -4,7 +4,8 @@ import { Signals } from "client/Signals";
 import { Interface } from "engine/client/gui/Interface";
 import { LocalPlayer } from "engine/client/LocalPlayer";
 import { HostedService } from "engine/shared/di/HostedService";
-import { GameDefinitions } from "shared/data/GameDefinitions";
+import { PerspectiveService } from "shared/PerspectiveService";
+import { Physics } from "shared/Physics";
 import { Sound } from "shared/Sound";
 import { TerrainDataInfo } from "shared/TerrainDataInfo";
 import { PartUtils } from "shared/utils/PartUtils";
@@ -51,7 +52,7 @@ class UnderwaterSoundEffect extends HostedService {
 				return;
 			}
 
-			const isUnderwaterCheck = Workspace.CurrentCamera!.CFrame.Y <= TerrainDataInfo.waterLevel + 5;
+			const isUnderwaterCheck = PerspectiveService.cameraPosition()!.Y <= TerrainDataInfo.waterLevel + 5;
 			if (isUnderwaterCheck !== isUnderwater) {
 				isUnderwater = isUnderwaterCheck;
 
@@ -136,6 +137,7 @@ const BOOM_MASS_FALLOFF = 1;
 // A break-up hands every fragment a brand new AssemblyRootPart, so the per-assembly cooldown cannot see that
 // they were one craft a frame ago. This spacing is what keeps a shattering bomber to a crack and an echo.
 const BOOM_SPACING = 0.35; // seconds, across all assemblies
+const PART_LOOKUP_INTERVAL = 0.5; // seconds, give or take half
 
 /**
  * Sound emitted above Mach 1 is confined to a cone trailing the source, of half-angle `asin(c/V)` — ahead of
@@ -155,6 +157,8 @@ class SupersonicSoundEffect extends HostedService {
 			/** Effects suppressed while the sound is fully cut. Only ones this turned off are listed, so any that
 			 * were already disabled stay that way when it is restored */
 			suppressed?: SoundEffect[];
+			part?: BasePart; // the unanchored part it sits on, as of the last lookup
+			lookupAt?: number;
 		};
 		const tracked = new Map<Sound, CutState>();
 		const ALL_AUDIBLE = 0;
@@ -167,10 +171,14 @@ class SupersonicSoundEffect extends HostedService {
 			}),
 		);
 
+		const speedOfSoundAt = (position: Vector3) =>
+			Physics.GetSpeedOfSoundOnHeight(Physics.LocalHeight.fromGlobal(position.Y));
+
 		/** Which bands the listener has been outrun by. Subsonic or co-located means none. */
 		const coneMask = (listener: Vector3, source: Vector3, velocity: Vector3) => {
 			const speed = velocity.Magnitude;
-			if (speed <= GameDefinitions.SPEED_OF_SOUND) return ALL_AUDIBLE;
+			const speedOfSound = speedOfSoundAt(source);
+			if (speed <= speedOfSound) return ALL_AUDIBLE;
 
 			const offset = listener.sub(source);
 			// A listener sitting on the source has no direction to test, and the cone apex counts as inside.
@@ -183,7 +191,7 @@ class SupersonicSoundEffect extends HostedService {
 			// fixme: the assembly's velocity, so a part far from the rotation centre of a spinning craft has
 			// tangential velocity of its own that this does not account for.
 			const behind = offset.Unit.Dot(velocity.Unit.mul(-1));
-			const machSin = GameDefinitions.SPEED_OF_SOUND / speed;
+			const machSin = speedOfSound / speed;
 			const machCos = math.sqrt(1 - machSin * machSin);
 
 			let muted = ALL_AUDIBLE;
@@ -314,18 +322,30 @@ class SupersonicSoundEffect extends HostedService {
 			}
 			enabled = true;
 
-			const camera = Workspace.CurrentCamera;
-			if (!camera) return;
-			const listener = camera.CFrame.Position;
+			const listener = PerspectiveService.cameraPosition();
+			if (!listener) return;
 
 			const booms = config.supersonicBooms;
+			const now = time();
 
 			for (const [sound, state] of tracked) {
-				const part = sound.Parent;
-				if (!part || !part.IsA("BasePart")) continue;
+				// Most sounds sit on anchored map parts, which never move. Which part a sound is on is looked up
+				// now and then, at times spread out so sounds added together are not all looked up in one frame.
+				if ((state.lookupAt ?? 0) <= now) {
+					state.lookupAt = now + PART_LOOKUP_INTERVAL * (0.5 + math.random());
 
-				const position = part.Position;
-				const velocity = part.AssemblyLinearVelocity;
+					const parent = sound.Parent;
+					state.part = parent?.IsA("BasePart") && !parent.Anchored ? parent : undefined;
+				}
+
+				const part = state.part;
+				const velocity = part?.AssemblyLinearVelocity;
+				const position = part?.Position;
+				if (!velocity || !position || velocity.Magnitude <= speedOfSoundAt(position)) {
+					apply(sound, state, ALL_AUDIBLE);
+					continue;
+				}
+
 				const mask = coneMask(listener, position, velocity);
 
 				// The high band is the one that does not bend past the boundary, so it clearing while the
@@ -334,9 +354,7 @@ class SupersonicSoundEffect extends HostedService {
 					const prev = state.applied;
 					if (prev !== undefined && (prev & 1) !== 0 && (mask & 1) === 0) {
 						const distance = listener.sub(position).Magnitude;
-						if (distance < BOOM_RANGE && velocity.Magnitude > GameDefinitions.SPEED_OF_SOUND) {
-							boom(part, position, distance);
-						}
+						if (distance < BOOM_RANGE) boom(part!, position, distance);
 					}
 				}
 

@@ -1,6 +1,8 @@
+import { GameMaterials } from "engine/shared/data/Materials";
 import { JSON } from "engine/shared/fixes/Json";
 import { BlockConfigStore } from "shared/building/BlockConfigStore";
 import { Serializer } from "shared/Serializer";
+import type { GameMaterialId } from "engine/shared/data/Materials";
 import type { PlacedBlockConfig } from "shared/blockLogic/BlockConfig";
 
 declare global {
@@ -8,12 +10,16 @@ declare global {
 		readonly id: BlockId;
 		readonly uuid: BlockUuid;
 		readonly color: Color4;
-		readonly material: Enum.Material;
+		readonly material: GameMaterialId;
 		readonly config: PlacedBlockConfig | undefined;
 		readonly customData?: { [k in string | number]: unknown };
 		readonly scale: Vector3 | undefined;
 		readonly welds?: BlockWelds;
 		readonly collidable?: boolean;
+		/** Placed without paint: the block keeps its model's own colors and materials until painted */
+		readonly unpainted?: boolean;
+		/** The name of the block group it belongs to */
+		readonly group?: string;
 	};
 
 	type PlacedBlockData<T extends BlockModel = BlockModel> = BlockDataBase & { readonly instance: T };
@@ -84,12 +90,12 @@ export namespace BlockManager {
 		},
 
 		material: {
-			set: (block, value) => block.SetAttribute("material", Serializer.EnumMaterialSerializer.serialize(value)),
-			get: (block) => {
+			set: (block, value) => block.SetAttribute("material", Serializer.MaterialSerializer.serialize(value)),
+			get: (block): GameMaterialId => {
 				const attribute = block.GetAttribute("material") as SerializedEnum | undefined;
-				if (attribute === undefined) return Enum.Material.Plastic;
+				if (attribute === undefined) return GameMaterials.plastic;
 
-				return Serializer.EnumMaterialSerializer.deserialize(attribute);
+				return Serializer.MaterialSerializer.deserialize(attribute) ?? GameMaterials.plastic;
 			},
 		},
 		color: {
@@ -132,6 +138,14 @@ export namespace BlockManager {
 			set: (block, value) => block.SetAttribute("collidable", value),
 			get: (block) => block.GetAttribute("collidable") as boolean | undefined,
 		},
+		unpainted: {
+			set: (block, value) => block.SetAttribute("unpainted", value),
+			get: (block) => block.GetAttribute("unpainted") as boolean | undefined,
+		},
+		group: {
+			set: (block, value) => block.SetAttribute("group", value),
+			get: (block) => block.GetAttribute("group") as string | undefined,
+		},
 	} satisfies { readonly [k in Exclude<keyof PlacedBlockData, "instance">]: Manager<PlacedBlockData[k]> };
 
 	export function getBlockDataByBlockModel(model: BlockModel): PlacedBlockData {
@@ -146,6 +160,8 @@ export namespace BlockManager {
 			scale: manager.scale.get(model),
 			welds: manager.welds.get(model),
 			collidable: manager.collidable.get(model),
+			unpainted: manager.unpainted.get(model),
+			group: manager.group.get(model),
 		};
 	}
 }

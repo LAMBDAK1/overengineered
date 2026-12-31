@@ -2,6 +2,7 @@
 	"game": {
 		"Workspace": {
 			"path": "./game/Services/Workspace.rbxmx",
+			"stripAttributes": ["AgentSession", "PlaceholderSaves"],
 			"children": {
 				"Assets": {
 					"kind": {
@@ -21,11 +22,26 @@
 				"Terrain": {
 					"path": "./game/Workspace/Terrain.rbxmx"
 				},
+				"SpawnPositions": {
+					"path": "./game/Workspace/SpawnPositions.rbxmx"
+				},
 				"Triggers": {
 					"path": "./game/Workspace/Triggers.rbxmx"
 				},
 				"Atmosphere": {
 					"path": "./game/Workspace/Atmosphere.rbxmx"
+				},
+				"IslandMesh": {
+					"path": "./game/Workspace/IslandMesh.rbxm"
+				},
+				"IslandRail": {
+					"path": "./game/Workspace/IslandRail.rbxm"
+				},
+				"Roads": {
+					"path": "./game/Workspace/Roads.rbxm"
+				},
+				"TerrainDetail": {
+					"path": "./game/Workspace/TerrainDetail.rbxm"
 				}
 			}
 		},
@@ -54,6 +70,9 @@
 			"children": {
 				"TerrainModels": {
 					"path": "./game/ReplicatedStorage/TerrainModels.rbxmx"
+				},
+				"SpaceModels": {
+					"path": "./game/ReplicatedStorage/SpaceModels.rbxmx"
 				},
 				"Modules": {
 					"path": "./game/ReplicatedStorage/Modules.rbxmx"

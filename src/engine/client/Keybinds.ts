@@ -1,9 +1,10 @@
-import { ContextActionService } from "@rbxts/services";
+import { ContextActionService, UserInputService } from "@rbxts/services";
 import { InputController } from "engine/client/InputController";
 import { ObservableMap } from "engine/shared/event/ObservableMap";
 import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { Signal } from "engine/shared/event/Signal";
 import { Keys } from "engine/shared/fixes/Keys";
+import { Objects } from "engine/shared/fixes/Objects";
 import type { ReadonlyObservableValue } from "engine/shared/event/ObservableValue";
 
 type KeybindSubscription = {
@@ -80,18 +81,7 @@ class KeybindRegistration {
 		const handler = (name: string, state: Enum.UserInputState, input: InputObject) => {
 			if (name !== this.action) return;
 
-			const process = (subs: { [x: number]: Set<KeybindSubscription> | undefined }) => {
-				for (const k of [...this.indices]) {
-					if (!subs[k]) continue;
-
-					for (const { func } of [...subs[k]]) {
-						const result = func(input);
-						if (result === Enum.ContextActionResult.Sink || result === "Sink") {
-							return Enum.ContextActionResult.Sink;
-						}
-					}
-				}
-			};
+			const process = (subs: { [x: number]: Set<KeybindSubscription> | undefined }) => this.process(subs, input);
 
 			if (state === Enum.UserInputState.Begin) InputController.setKeyHeld(input.KeyCode, true);
 			else if (state === Enum.UserInputState.End) InputController.setKeyHeld(input.KeyCode, false);
@@ -125,6 +115,11 @@ class KeybindRegistration {
 				this.held = true;
 
 				const result = process(this.subscriptions.Begin ?? {});
+				// a TextBox focused by this press receives the release instead, so ContextActionService never sends End
+				if (UserInputService.GetFocusedTextBox()) {
+					this.held = false;
+					process(this.subscriptions.End ?? {});
+				}
 				if (result) return result;
 
 				return Enum.ContextActionResult.Pass;
@@ -161,10 +156,41 @@ class KeybindRegistration {
 		}
 	}
 
+	private process(subs: { [x: number]: Set<KeybindSubscription> | undefined }, input: InputObject) {
+		for (const k of [...this.indices]) {
+			if (!subs[k]) continue;
+
+			for (const { func } of [...subs[k]]) {
+				const result = func(input);
+				if (result === Enum.ContextActionResult.Sink || result === "Sink") {
+					return Enum.ContextActionResult.Sink;
+				}
+			}
+		}
+	}
+
+	/** For the agent's tooling in Studio: runs the subscriptions as a press or release of the first bound key does. */
+	simulate(down: boolean) {
+		if (this.held === down) return;
+		this.held = down;
+
+		const comb = this._keys.get()[0];
+		const input = {
+			KeyCode: comb ? Keys.Keys[comb[comb.size() - 1]] : Enum.KeyCode.Unknown,
+			UserInputType: Enum.UserInputType.Keyboard,
+			UserInputState: down ? Enum.UserInputState.Begin : Enum.UserInputState.End,
+		} as unknown as InputObject;
+		this.process((down ? this.subscriptions.Begin : this.subscriptions.End) ?? {}, input);
+	}
+
 	getKeys(): readonly KeyCombination[] {
 		return this._keys.get();
 	}
 	setKeys(keys: readonly KeyCombination[]) {
+		// Every settings write passes the keys again, as new tables. Re-binding with the same keys would only unbind
+		// mid-press, and the release of a held key is then never delivered.
+		if (Objects.deepEquals(keys, this._keys.get())) return;
+
 		this._keys.set(keys);
 		this.register();
 	}
@@ -216,6 +242,7 @@ class KeybindRegistration {
 }
 
 export type KeyCombination = readonly KeyCode[];
+export const MAX_COMBINATION_KEYS = 4;
 /** An on-screen button for touch devices, where there is no key to press. */
 export interface TouchButtonInfo {
 	readonly description: string;
@@ -236,6 +263,10 @@ export class Keybinds {
 	/** Every registered keybind, including ones nothing has instantiated yet. */
 	static readonly definitions = this._definitions.asReadonly();
 
+	private static readonly _definitionSites = new Map<string, Set<string>>();
+	/** Where each action id was registered from; more than one place means the later ones were silently ignored */
+	static readonly definitionSites: ReadonlyMap<string, ReadonlySet<string>> = this._definitionSites;
+
 	static registerDefinition(
 		action: string,
 		displayPath: readonly string[],
@@ -243,6 +274,9 @@ export class Keybinds {
 		priority?: number,
 		touchButton?: TouchButtonInfo,
 	): KeybindDefinition {
+		const [source, line] = debug.info(2, "sl");
+		this._definitionSites.getOrSet(action, () => new Set()).add(`${source}:${line}`);
+
 		let definition = this._definitions.get(action);
 		if (!definition) {
 			this._definitions.set(action, (definition = { action, displayPath, keys, priority, touchButton }));

@@ -1,4 +1,5 @@
 import { Component } from "engine/shared/component/Component";
+import { ArgsSignal } from "engine/shared/event/Signal";
 import { Objects } from "engine/shared/fixes/Objects";
 import { CustomRemotes } from "shared/Remotes";
 import type { AchievementData } from "shared/AchievementData";
@@ -21,7 +22,16 @@ export type BaseAchievementStats = {
 	readonly units?: "time" | "precise";
 };
 
+/** `available`, where set, decides whether a player gets the achievement on this server's map */
+export type AchievementClass = ConstructorOf<Achievement> & { readonly available?: () => boolean };
+
 export abstract class Achievement<Z = {}, T extends Z & AchievementData = Z & AchievementData> extends Component {
+	/**
+	 * Fired by `AchievementController` a few times a second, with the seconds since it last fired. For achievements
+	 * that watch the player over time: the player is sent progress once a second, so every frame shows nothing more.
+	 */
+	static readonly sampled = new ArgsSignal<[delta: number]>();
+
 	private data?: T;
 
 	constructor(

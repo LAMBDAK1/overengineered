@@ -40,23 +40,30 @@ class ProgressTask extends Control<ProgressTaskDefinition> {
 		this.gui.NameLabel.Text = text;
 	}
 	setProgress(done: number, count: number) {
+		// a line without a count (Press Next) is an instruction, not a bar
 		if (count === 0) {
 			this.gui.ProgressLabel.Text = "";
-			this.gui.UIGradient.Transparency = new NumberSequence(0);
+			this.gui.UIGradient.Transparency = new NumberSequence(1);
 			return;
 		}
 
 		this.gui.ProgressLabel.Text = `${done}/${count}`;
 
-		if (done >= count - 0.1) {
+		if (done <= 0) {
+			this.gui.UIGradient.Transparency = new NumberSequence(1);
+		} else if (done >= count - 0.1) {
 			this.gui.UIGradient.Transparency = new NumberSequence(0);
 		} else {
-			this.gui.UIGradient.Transparency = new NumberSequence([
+			// keypoint times must rise and end at 1
+			const fade = math.min(done / count + 0.1, 1);
+			const keypoints = [
 				new NumberSequenceKeypoint(0, 0),
-				new NumberSequenceKeypoint(done / count + 0.05, 0),
-				new NumberSequenceKeypoint(done / count + 0.1, 1),
-				new NumberSequenceKeypoint(1, 1),
-			]);
+				new NumberSequenceKeypoint(math.min(done / count + 0.05, fade - 0.001), 0),
+				new NumberSequenceKeypoint(fade, 1),
+			];
+			if (fade < 1) keypoints.push(new NumberSequenceKeypoint(1, 1));
+
+			this.gui.UIGradient.Transparency = new NumberSequence(keypoints);
 		}
 	}
 }
@@ -69,6 +76,7 @@ type ProgressDefinition = GuiObject & {
 		};
 		readonly TextLabel: TextLabel;
 		readonly Buttons: GuiObject & {
+			readonly Counter: TextLabel;
 			readonly Skip: GuiButton;
 			readonly Stop: GuiButton;
 		};
@@ -88,6 +96,7 @@ class Progress extends Control<ProgressDefinition> {
 		this.taskTemplate = this.asTemplate(gui.Content.Tasks.Task);
 
 		this.gui.Content.Buttons.Stop.Visible = false;
+		this.gui.Content.Buttons.Skip.Visible = false;
 		this.parent(new Control(gui.Content.Buttons.Stop)) //
 			.addButtonAction(() => this.stopAction());
 	}
@@ -99,6 +108,10 @@ class Progress extends Control<ProgressDefinition> {
 	/** Sets the text */
 	setText(text: string) {
 		this.gui.Content.TextLabel.Text = text;
+	}
+	/** Shows which step is running, as "current/total" */
+	setStep(current: number, total: number) {
+		this.gui.Content.Buttons.Counter.Text = current === 0 ? "" : `${current}/${total}`;
 	}
 
 	/** Enables the Skip button, sets it to invoke {@link func} upon pressing */
@@ -125,8 +138,6 @@ class Progress extends Control<ProgressDefinition> {
 	 * @param func New Skip action. Accepts previous Skip action as `original` parameter
 	 */
 	setSkipAction(func: (original: () => void) => void) {
-		this.gui.Content.Buttons.Stop.Visible = true;
-
 		const prev = this.skipAction;
 		this.skipAction = () => func(prev);
 	}
@@ -263,6 +274,20 @@ class HelpText extends Control<HelpTextDefinition> {
 	}
 }
 
+// a hidden ancestor or a disabled screen hides everything under it
+const isShown = (gui: GuiObject | undefined): gui is GuiObject => {
+	if (!gui?.FindFirstAncestorOfClass("PlayerGui")) return false;
+
+	let instance: Instance | undefined = gui;
+	while (instance) {
+		if (instance.IsA("GuiObject") && !instance.Visible) return false;
+		if (instance.IsA("LayerCollector") && !instance.Enabled) return false;
+		instance = instance.Parent;
+	}
+
+	return true;
+};
+
 export type { TutorialControllerGui };
 class TutorialControllerGui extends InstanceComponent<ScreenGui> {
 	private readonly scaled;
@@ -349,6 +374,53 @@ class TutorialControllerGui extends InstanceComponent<ScreenGui> {
 		});
 
 		return overlay;
+	}
+
+	/**
+	 * Outlines the first of {@link targets} that is on screen, following it as it moves, and nothing while none is.
+	 * Only the edges are drawn, so nothing covers the target and it stays clickable
+	 */
+	createPointer(targets: () => readonly (GuiObject | undefined)[], margin = 4) {
+		const thickness = 3;
+		const pointer = this.parent(new InstanceComponent(Element.create("Folder", { Name: "Pointer" })));
+		pointer.instance.Parent = this.instance;
+
+		const edges = [0, 1, 2, 3].map(() =>
+			Element.create("Frame", {
+				BorderSizePixel: 0,
+				BackgroundColor3: Colors.red,
+				ZIndex: 9999,
+				Visible: false,
+				Parent: pointer.instance,
+			}),
+		);
+		const place = (edge: Frame, x: number, y: number, width: number, height: number) => {
+			edge.Position = new UDim2(0, x, 0, y);
+			edge.Size = new UDim2(0, width, 0, height);
+		};
+
+		pointer.event.loop(0, () => {
+			const target = targets().find(isShown);
+			for (const edge of edges) edge.Visible = target !== undefined;
+			if (!target) return;
+
+			// the edges are inside this screen's UIScale, the target's absolute pixels are not
+			const scale = this.scaled.getScale();
+			const min = target.AbsolutePosition.sub(this.instance.AbsolutePosition)
+				.div(scale)
+				.sub(Vector2.one.mul(margin));
+			const size = target.AbsoluteSize.div(scale).add(Vector2.one.mul(margin * 2));
+
+			place(edges[0], min.X - thickness, min.Y - thickness, size.X + thickness * 2, thickness);
+			place(edges[1], min.X - thickness, min.Y + size.Y, size.X + thickness * 2, thickness);
+			place(edges[2], min.X - thickness, min.Y, thickness, size.Y);
+			place(edges[3], min.X + size.X, min.Y, thickness, size.Y);
+
+			const transparency = 0.25 + 0.25 * math.sin(os.clock() * 6);
+			for (const edge of edges) edge.BackgroundTransparency = transparency;
+		});
+
+		return pointer;
 	}
 
 	/** Creates a floating window with ability to add text, or a Next button */

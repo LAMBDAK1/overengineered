@@ -30,6 +30,7 @@ function startFade(obj: Instance, goal: { [key: string]: unknown }): void {
 @injectable
 export class FireEffect extends EffectBase<Args> {
 	static instance?: FireEffect;
+	static readonly fadeSeconds = NATURAL_FADE_SEC;
 
 	constructor(@inject creator: EffectCreator) {
 		super(creator, "effect_fire");
@@ -40,13 +41,8 @@ export class FireEffect extends EffectBase<Args> {
 		if (!part) return;
 
 		if (extinguish) {
-			// Tagged effects switch into the fast extinguishing fade. Untagged ones
-			// matching template names (legacy from before _FireEffect attribute was
-			// added) get destroyed immediately as a fallback.
-			const fireNames = ReplicatedStorage.Assets.Effects.Fire.GetChildren().mapToSet((c) => c.Name);
 			for (const c of part.GetDescendants()) {
 				if (c.GetAttribute("_FireEffect") === true) c.SetAttribute("_FireExtinguishing", true);
-				else if (fireNames.has(c.Name)) c.Destroy();
 			}
 			return;
 		}
@@ -55,18 +51,19 @@ export class FireEffect extends EffectBase<Args> {
 		if (part.Anchored) return;
 
 		for (const value of ReplicatedStorage.Assets.Effects.Fire.GetChildren()) {
+			// one fire in four is heard
+			if (value.IsA("Sound") && math.random(1, 4) !== 1) continue;
+
 			const obj = Sound.cloneRouted(value);
 			obj.SetAttribute("_FireEffect", true);
+			// hidden, not left out: heat seekers find fires by what is parented here
+			if (!this.shown && (obj.IsA("ParticleEmitter") || obj.IsA("PointLight"))) obj.Enabled = false;
 			obj.Parent = part;
 
 			let goal: { [key: string]: unknown };
 			if (obj.IsA("ParticleEmitter")) goal = { Rate: 0 };
 			else if (obj.IsA("PointLight")) goal = { Brightness: 0 };
 			else if (obj.IsA("Sound")) {
-				if (math.random(1, 4) !== 1) {
-					obj.Destroy();
-					continue;
-				}
 				obj.Play();
 				goal = { Volume: 0 };
 			} else continue;

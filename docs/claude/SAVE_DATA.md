@@ -11,18 +11,50 @@ The **external database** (`src/server/database/ExternalDatabase.ts`, a Bun/SQLi
 - **`savedAt`** (wall-clock ms, on the save blob) picks the winner. Absent = oldest. On a tie the DataStore wins.
 - **Unreachable backend blocks loads AND automatic writes.** A stale read plus a fresh write stamps the OLD build as newest, and the flusher then destroys the real one. Manual save is allowed behind a multi-stage confirmation and goes to the outbox.
 - **A player whose row could not be loaded** may play, but every write for them is refused — `lastRun` excepted, since ride→build restores from it.
+- **There are two backends** (`productionUrls`: butterco, then ftrookie). Every slot save goes to both and either one taking it counts as saved; a load asks both and uses the newest `savedAt`, the last in the list winning a tie. One that was down holds older copies afterwards, so when only one answers, `SlotDatabase.readUpstream` compares its copy with the slot's `savedAt` in the slot list (`saveTime` less 15 s for a slot last saved by a version that did not record it) and treats an older one as unreachable. The next save of a slot levels both.
+- **Player rows are read from the last backend only** (ftrookie, the one the bot writes to) and copied to the others. A row carries no time to compare by, and a player missing from a mirror would read as new, whose blank row then replaces the real one.
 - **The backend has no DELETE**: deletion writes an empty blob with a fresh `savedAt` as a tombstone.
 - **`lastRun` (-1) never leaves the DataStore.** Quit (-2) and autosave (-3) do go external.
-- **Storage caps** (`GameDefinitions.SLOT_SIZE_CAP` 3.5 MB per slot, `PLAYER_STORAGE_CAP` 5 MB per player plus the row's `storage` grant) are checked in `setBlocks` against the slot's encoded JSON length. A save that does not grow the slot it replaces always passes, which grandfathers older builds. Sizes live in `SlotMeta.size`, recorded on save and on load; an unrecorded slot counts as 0. `lastRun` is exempt; autosave, quit and test slots get the slot cap only. Design and numbers: `docs/STORAGE_CAPS.md`.
+- **Storage caps** (`GameDefinitions.SLOT_SIZE_CAP` 3.5 MB per slot, `PLAYER_STORAGE_CAP` 5 MB per player plus the row's `storage` grant) are checked in `setBlocks` against the slot's encoded JSON length. A save that does not grow the slot it replaces always passes, which grandfathers older builds. Sizes live in `SlotMeta.size`, recorded on save and on load; an unrecorded slot counts as 0. `lastRun` is exempt; autosave, quit and test slots get the slot cap only.
 - **The backend can change a player row too** (`blocks`, the per-player block limits, and `storage`, the storage grant; written by the bot, or for blocks by `ExternalDatabase.SetBlockLimit`). It holds each such change in memory as *pending* and lays it back over every `POST /player` until a push carries it. The game pulls only those keys (`PlayerDatabase.applyPendingChanges`), on join and on a `refreshPlayer` command, never the whole external row: the row has no freshness stamp, and the external copy is stale whenever a mirror failed.
 - `SlotDatabase.resolveBlocks` / `setBlocks` are the only entry points; routing is derived from the index so no call site can forget it.
 
-**Studio dev config** lives in **`.env`** (see `.env.example`). `npm install` and `npm run dev` generate `.studioconfig.json` from it — Roblox cannot read `.env`, so the values must arrive as a Rojo-synced ModuleScript. That file is generated, never edited, gitignored, and deliberately outside `src/` because it holds a token. Both keys below are Studio-only.
+**Studio dev config** lives in **`.env`** (see `.env.example`). `npm install` and `npm run dev` generate `.studioconfig.json` from it — Roblox cannot read `.env`, so the values must arrive as a Rojo-synced ModuleScript. That file is generated, never edited, gitignored, and deliberately outside `src/` because it holds a token. Every key below is Studio-only; production reads `TOKEN`, `KAFKATOKEN` and `PRIVATESAVETOKEN` from `ConfigService`.
 
 | `.env` key | effect |
 |---|---|
 | `WRITETOKEN` | empty = read-only. A token is a live write path to **production** — and a Studio session autosaves and snapshots on exit, so it writes without anyone pressing Save. It also lands inside anything `rojo build` produces (`lune run assemble`, the publish path, ignores JSON and is safe) |
-| `DB_BASEURL` | empty = production; point at `npm run dbrelay` (`scripts/dbrelay.js`) if your link cannot pull real saves |
+| `DB_BASEURL` | empty = production (both backends); one address, or several separated by commas in the same order; point at `npm run dbrelay` (`scripts/dbrelay.js`) if your link cannot pull real saves |
+| `KAFKA_TOKEN` | read only when `USE_KAFKA` at the top of `server/kafka/Kafka.ts` is true, which it is not in Studio by default; empty = no game events are published. With a token, point `KAFKA_BASEURL` at a local oe-bun-kafka-client, or the session's events join the production feed |
+| `KAFKA_BASEURL` | empty = production (`https://www.ftrookie.com/kafka`) |
+| `PRIVATESAVETOKEN` | the Ed25519 key that signs and verifies save export codes: 64 hex characters (32 bytes). Studio reads it from here; **live servers read the experience's ConfigService value `PRIVATESAVETOKEN`**, so both must hold the same key for codes to move between them. Changing it invalidates every exported code |
+
+`KAFKA_PUBLISH_TOKEN` is not Studio config: only `npm run publish` reads it, to report each deploy to `game.publish`.
+
+A change to `.env` reaches Studio only once `.studioconfig.json` is regenerated: `node scripts/studioconfig.js` does it
+when the dev watcher has not.
+
+## Concurrent writes
+
+Every read-check-write of a slot spans HTTP yields, so it holds a lock (`KeyedLock`, `engine/shared/fixes/Lock.ts`):
+per slot in `SlotDatabase` (saves, deletes, the drain, the load backfill, the compressor), per player around the storage
+cap check, and per player around `PlayerDatabase`'s mirror push.
+
+- **Checked writes across servers.** A write sends `ifUnchanged`, the SHA-256 (base64) of the slot's row as this server
+  last read or wrote it (`SlotDatabase.upstreamHashes`); the backend refuses with `err_type: "CONFLICT"` if the row
+  changed and otherwise returns the new hash. A refused write goes to the outbox and is settled at once by the drain's
+  `savedAt` rule. Sent only when `/capabilities` offers `ifUnchanged`; a failed read before a first write sends a hash
+  that matches nothing. The game's `hashOf` and the backend's `digest("base64")` match byte for byte (measured).
+- **The backend repos.** `anywaymachines/overengineered-database-selfhost` (upstream; the conditional write is on its
+  `main`) and the FtRookie fork (Zstd, chunks, the bot API), checked out beside this repo. Shared code is kept identical
+  between them so a merge sees the same lines.
+- **While a load, import or ride stop rebuilds the plot** (`ServerSlotRequestController.rebuild`), a manual save, a ride
+  start and another load are refused, autosave skips, and the save on leaving copies the slot being loaded.
+- **An import is placed only after `PlacementValidation.validatePlaceBatch`** (ids, values, `requirements`, bounds, family
+  limits and grants, for the importing player), as the place remote does. Admins skip the requirements, bounds and
+  limits (`PlayerRank.isAdminById`; everyone is one in Studio). A slot load
+  deliberately is not checked: grandfathered saves depend on blocks over today's limits. Blocks the game no longer has
+  are left out, and the reply's `removed` tells the player how many.
 
 ## Save Data & Config Versioning
 

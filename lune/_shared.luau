@@ -6,6 +6,8 @@ export type InstanceProps = {
 		root: string,
 	},
 	path: string | nil,
+	-- attributes a session sets that the place file must not keep (`AgentSession`, `PlaceholderSaves`, src/shared/debug/AgentMode.ts)
+	stripAttributes: { string } | nil,
 	children: { [string]: InstanceProps },
 }
 export type Manifest = {

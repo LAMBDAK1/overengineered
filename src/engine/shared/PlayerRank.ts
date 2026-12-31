@@ -1,43 +1,86 @@
-import { RunService } from "@rbxts/services";
+import { Players, PolicyService, RunService, VoiceChatService } from "@rbxts/services";
+import { DomainUser } from "engine/shared/DomainUser";
+
+export type StaffList = {
+	readonly founder: number;
+	readonly developers: readonly number[];
+	readonly moderators: readonly number[];
+};
+
 export namespace PlayerRank {
-	const founder = 238427763;
+	type PolicyInfoWithAvatar = PolicyInfo & { readonly IsPhotoToAvatarAllowed?: boolean }; // typings predate it
 
-	export const developers: readonly number[] = [
-		10897692300, // Maks_gaming2
-		8377191303, // samlovedeveloping
-		8215244948, // rickjealous139
-		894261194, // No_2name2
-		666948278, // Touched_Pork
-	];
+	const ranks = ["founder", "developers", "moderators"] as const;
+	type Rank = (typeof ranks)[number];
+	const attributeOf = (rank: Rank) => `staff_${rank}`;
 
-	export const moderators: readonly number[] = [
-		10897692300, // Maks_gaming2
-		8377191303, // samlovedeveloping
-		894261194, // No_2name2
-	];
+	/** @server */
+	let staff: StaffList | undefined;
 
-	export function isFounder(player: Player | number): boolean {
-		if (typeOf(player) === "number") return player === founder;
-		if (typeOf(player) === "Instance" && (player as Instance).IsA("Player"))
-			return (player as Player).UserId === founder;
-		return false;
+	/** On a client, only players on this server have a rank */
+	function has(playerId: number, rank: Rank): boolean {
+		if (!RunService.IsServer()) {
+			return Players.GetPlayerByUserId(playerId)?.GetAttribute(attributeOf(rank)) === true;
+		}
+		if (!staff) return false;
+
+		return playerId === staff.founder || (rank !== "founder" && staff[rank].includes(playerId));
+	}
+
+	/**
+	 * Sets who the staff are, and marks each of them with attributes on their Player, as clients never get the list
+	 * @server
+	 */
+	export function setStaff(list: StaffList): void {
+		staff = list;
+
+		const mark = (player: Player) => {
+			for (const rank of ranks) {
+				if (has(player.UserId, rank)) player.SetAttribute(attributeOf(rank), true);
+			}
+		};
+		// not through PlayerWatcher, which the headless tests that load this module cannot run
+		Players.PlayerAdded.Connect(mark);
+		for (const player of Players.GetPlayers()) mark(player);
+	}
+
+	export function isFounder(player: Player): boolean {
+		return has(player.UserId, "founder");
 	}
 
 	export function isDev(player: Player): boolean {
-		if (RunService.IsStudio()) return true;
-		return developers.includes(player.UserId) || isFounder(player);
+		return isDevById(player.UserId);
 	}
 	export function isDevById(playerId: number): boolean {
-		if (RunService.IsStudio()) return true;
-		return developers.includes(playerId) || isFounder(playerId);
+		return RunService.IsStudio() || has(playerId, "developers");
 	}
 
 	export function isMod(player: Player): boolean {
-		if (RunService.IsStudio()) return true;
-		return moderators.includes(player.UserId) || isFounder(player);
+		return isModById(player.UserId);
 	}
 	export function isModById(playerId: number): boolean {
-		if (RunService.IsStudio()) return true;
-		return moderators.includes(playerId) || isFounder(playerId);
+		return RunService.IsStudio() || has(playerId, "moderators");
+	}
+
+	/** Developers and moderators */
+	export function isAdminById(playerId: number): boolean {
+		return isDevById(playerId) || isModById(playerId);
+	}
+
+	/**
+	 * True if ads, Photo-to-Avatar (documented off under 13) or voice chat (documented 13+ only) is on; a 13+ player
+	 * with none of them reads as younger. Yields; a failed lookup counts as no. Only players in this server can be
+	 * asked about, and on the client only the local player.
+	 */
+	export function isAtLeast13(player: Player): boolean {
+		const [policyOk, policy] = pcall(
+			() => PolicyService.GetPolicyInfoForPlayerAsync(player) as PolicyInfoWithAvatar,
+		);
+		if (policyOk && (policy.AreAdsAllowed || policy.IsPhotoToAvatarAllowed === true)) return true;
+
+		const [voiceOk, voice] = pcall(() =>
+			VoiceChatService.IsVoiceEnabledForUserIdAsync(DomainUser.fromId(player.UserId)),
+		);
+		return voiceOk && voice;
 	}
 }

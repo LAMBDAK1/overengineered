@@ -1,3 +1,5 @@
+import { ancestry, ownScale } from "engine/client/gui/WindowGeometry";
+
 // all control chars except \t and \n
 const controlChars = (() => {
 	let chars = "";
@@ -24,34 +26,15 @@ export namespace Utility {
 
 		const padding = textObject.FindFirstChildWhichIsA("UIPadding");
 		if (padding) {
-			const offsetX = padding.PaddingLeft.Offset + padding.PaddingRight.Offset;
+			// padding offsets are multiplied by every UIScale above, like a Size offset
+			const [scale] = ancestry(textObject);
+			const pixels = scale * ownScale(textObject);
+			const offsetX = (padding.PaddingLeft.Offset + padding.PaddingRight.Offset) * pixels;
 			const scaleX = fullSize.X * padding.PaddingLeft.Scale + fullSize.X * padding.PaddingRight.Scale;
-			const offsetY = padding.PaddingTop.Offset + padding.PaddingBottom.Offset;
+			const offsetY = (padding.PaddingTop.Offset + padding.PaddingBottom.Offset) * pixels;
 			const scaleY = fullSize.Y * padding.PaddingTop.Scale + fullSize.Y * padding.PaddingBottom.Scale;
 			return new Vector2(fullSize.X - (scaleX + offsetX), fullSize.Y - (scaleY + offsetY));
 		}
 		return fullSize;
-	}
-
-	export function getTextBounds(textObject: TextBox): Vector2 {
-		if (textObject.ContentText === "") return Vector2.zero;
-
-		// TextBounds is computed lazily and can still reflect the previous text; wait until plausible
-		const numLines = textObject.ContentText.split("\n").size();
-		const minHeight = numLines * textObject.TextSize * 0.5;
-		let textBounds = textObject.TextBounds;
-
-		let attempts = 0;
-		while (textBounds.Y !== textBounds.Y || textBounds.Y < minHeight) {
-			attempts++;
-			if (attempts > 120) {
-				// layout never settled
-				if (textBounds.Y !== textBounds.Y) return Vector2.zero;
-				break;
-			}
-			task.wait();
-			textBounds = textObject.TextBounds;
-		}
-		return textBounds;
 	}
 }

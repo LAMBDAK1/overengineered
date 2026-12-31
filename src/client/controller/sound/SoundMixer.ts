@@ -1,7 +1,9 @@
 import { ReplicatedStorage, SoundService } from "@rbxts/services";
 import { Interface } from "engine/client/gui/Interface";
+import { Keybinds } from "engine/client/Keybinds";
 import { HostedService } from "engine/shared/di/HostedService";
 import { BlockManager } from "shared/building/BlockManager";
+import { Sound } from "shared/Sound";
 import { SoundCategories } from "shared/SoundCategories";
 import { PartUtils } from "shared/utils/PartUtils";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
@@ -40,8 +42,16 @@ export type SoundMixerGroup = {
 /** Placeholder for a future per-category level. Multiplied in so the level exists before the config does. */
 const categoryVolume = (_source: SoundCategories.Id) => 1;
 
+/**
+ * The `Assets.Effects` folders whose sounds load on first use. Not RagdollImpact: the server clones and plays those,
+ * and a clone that arrives while nothing else holds its audio would load it again on every impact.
+ */
+const deferredEffects = ["Fire", "AchievementUnlock", "Donations"];
+
 /** Folder names are the group titles now, and "RagdollImpact" reads better split. */
 const prettyGroup = (name: string) => name.gsub("(%l)(%u)", "%1 %2")[0];
+
+const muteKeybind = Keybinds.registerDefinition("sound_mute", ["Sounds", "Toggle Mute"], []);
 
 /**
  * The sound-effects mixer.
@@ -75,6 +85,7 @@ export class SoundMixer extends HostedService {
 		@inject private readonly playerData: PlayerDataStorage,
 		@inject private readonly blockList: BlockList,
 		@inject private readonly di: DIContainer,
+		@inject keybinds: Keybinds,
 	) {
 		super();
 
@@ -87,6 +98,12 @@ export class SoundMixer extends HostedService {
 		this.migrateVolumes();
 		this.apply();
 		this.event.subscribe(this.playerData.config.changed, () => this.apply());
+		this.event.subscribeRegistration(() =>
+			keybinds.fromDefinition(muteKeybind).onDown(() => {
+				this.playerData.sendPlayerConfig({ sound: { muted: !this.playerData.config.get().sound.muted } });
+				return "Sink";
+			}),
+		);
 
 		task.spawn(() => this.observePlots());
 	}
@@ -136,6 +153,8 @@ export class SoundMixer extends HostedService {
 	private discover() {
 		for (const block of this.blockList.sorted) {
 			this.routeTree(block.model, "machines", block.id);
+			// only the template: a placed block is a clone the server made, which arrives with its ids
+			Sound.defer(block.model);
 		}
 
 		// Only the Sounds folder, not the whole PlayerGui: the UI tree is enormous and its sounds all live here.
@@ -151,11 +170,18 @@ export class SoundMixer extends HostedService {
 			for (const child of soundAssets.GetChildren()) {
 				this.routeTree(child, child.Name === "Effects" ? "world" : "effects", undefined, undefined, child.Name);
 			}
+			Sound.defer(soundAssets);
 		}
 
 		// Some effect sounds (fire) live under Assets.Effects, mixed with particles and lights, not Sounds.
 		const effectAssets = assets?.FindFirstChild("Effects");
-		if (effectAssets) this.routeTree(effectAssets, "effects", undefined);
+		if (!effectAssets) return;
+
+		this.routeTree(effectAssets, "effects", undefined);
+		for (const name of deferredEffects) {
+			const folder = effectAssets.FindFirstChild(name);
+			if (folder) Sound.defer(folder);
+		}
 	}
 
 	private routeTree(
@@ -269,6 +295,9 @@ export class SoundMixer extends HostedService {
 		const blockId = BlockManager.manager.id.get(model as BlockModel);
 		if (!this.soundfulBlocks.has(blockId)) return;
 
+		// From the first block of its kind the template holds the audio: a plot's blocks are made anew on every mode
+		// change, and with no other copy left the audio would load again each time.
+		PartUtils.applyToAllDescendantsOfType("Sound", this.blockList.blocks[blockId]!.model, Sound.load);
 		this.routeTree(model, "machines", blockId);
 		if (model.PrimaryPart !== undefined) return;
 
@@ -278,6 +307,11 @@ export class SoundMixer extends HostedService {
 			if (descendant.IsA("Sound")) this.route(descendant, "machines", blockId);
 		});
 		task.delay(10, () => connection.Disconnect());
+	}
+
+	private masterPercent(): number {
+		const config = this.playerData.config.get().sound;
+		return config.muted ? 0 : config.master;
 	}
 
 	/** Group volume from 0-100 percentages: master × per-sound × category. */
@@ -291,7 +325,7 @@ export class SoundMixer extends HostedService {
 		const group = this.groups.get(address);
 		if (entry === undefined || group === undefined) return;
 
-		group.Volume = this.groupVolume(entry, this.playerData.config.get().sound.master, ownPercent);
+		group.Volume = this.groupVolume(entry, this.masterPercent(), ownPercent);
 	}
 
 	/** Recomputes every group's volume from the config. Cheap, and only runs when a slider moves. */
@@ -301,7 +335,7 @@ export class SoundMixer extends HostedService {
 			const group = this.groups.get(entry.address);
 			if (group === undefined) continue;
 
-			group.Volume = this.groupVolume(entry, config.master, config.volumes[entry.address] ?? 100);
+			group.Volume = this.groupVolume(entry, this.masterPercent(), config.volumes[entry.address] ?? 100);
 		}
 	}
 }

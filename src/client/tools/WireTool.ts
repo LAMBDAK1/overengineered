@@ -1,27 +1,41 @@
 import { GamepadService, GuiService, ReplicatedStorage, RunService } from "@rbxts/services";
-import { getCursorPoint } from "client/CursorService";
+import { getCursorPoint, isOutOfReach } from "client/CursorService";
 import { MarkerWireVisualizer } from "client/gui/MarkerWireVisualizer";
 import { LogControl } from "client/gui/static/LogControl";
 import { ToolBase } from "client/tools/ToolBase";
+import { Action } from "engine/client/Action";
 import { Control } from "engine/client/gui/Control";
 import { Interface } from "engine/client/gui/Interface";
 import { InputController } from "engine/client/InputController";
+import { Keybinds } from "engine/client/Keybinds";
 import { Component } from "engine/shared/component/Component";
 import { ComponentChild } from "engine/shared/component/ComponentChild";
 import { ComponentChildren } from "engine/shared/component/ComponentChildren";
+import { Element } from "engine/shared/Element";
 import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { BlockWireManager } from "shared/blockLogic/BlockWireManager";
 import { BlockManager } from "shared/building/BlockManager";
 import { Colors } from "shared/Colors";
-import { ReplicatedAssets } from "shared/ReplicatedAssets";
 import type { MainScreenLayout } from "client/gui/MainScreenLayout";
 import type { Tooltip } from "client/gui/static/TooltipsControl";
 import type { ActionController } from "client/modes/build/ActionController";
 import type { BuildingMode } from "client/modes/build/BuildingMode";
 import type { ClientBuilding } from "client/modes/build/ClientBuilding";
 import type { Theme } from "client/Theme";
+import type { KeybindDefinition } from "engine/client/Keybinds";
 import type { ReadonlyObservableValue } from "engine/shared/event/ObservableValue";
 import type { SharedPlot } from "shared/building/SharedPlot";
+
+const wireKeybinds = {
+	hideConnected: Keybinds.registerDefinition("wire_hideConnected", ["Wire tool", "Hide connected markers"], [["F"]]),
+	cancel: Keybinds.registerDefinition("wire_cancel", ["Wire tool", "Cancel"], []),
+	select: Keybinds.registerDefinition("wire_select", ["Wire tool", "Equip"], []),
+	markerSelection: Keybinds.registerDefinition(
+		"wire_markerSelection",
+		["Wire tool", "Marker selection mode"],
+		[["ButtonY"]],
+	),
+};
 
 namespace Markers {
 	export abstract class Marker extends MarkerWireVisualizer.Marker {
@@ -40,56 +54,15 @@ namespace Markers {
 			this.data = marker.data;
 			this.availableTypes = marker.availableTypes;
 
-			this.initTooltips();
+			this.initTooltip(
+				() => this.data.name,
+				() => this.availableTypes.get(),
+			);
 			this.colors.sub(
 				this.event.addObservable(
 					this.availableTypes.fReadonlyCreateBased((c) => c.map(MarkerWireVisualizer.getTypeColor)),
 				),
 			);
-		}
-
-		private initTooltips() {
-			const tooltipParent = this.parent(
-				new ComponentChild<Control<GuiObject & { WireInfoLabel: TextLabel; TypeTextLabel: TextLabel }>>(true),
-			);
-			const createTooltip = () => {
-				const wireInfoSource = ReplicatedAssets.get<{
-					Wires: { WireInfo: GuiObject & { WireInfoLabel: TextLabel; TypeTextLabel: TextLabel } };
-				}>().Wires.WireInfo;
-				const control = new Control(wireInfoSource.Clone());
-
-				control.instance.WireInfoLabel.Text = this.data.name;
-				control.instance.TypeTextLabel.Text = this.availableTypes.get().join("/");
-
-				control.instance.Parent = this.instance;
-				control.instance.AnchorPoint = new Vector2(0.5, 0.98); // can't set Y to 1 because then it doesn't render
-				control.instance.Position = new UDim2(0.5, 0, 0, 0);
-				control.instance.Size = new UDim2(2, 0, 1, 0);
-
-				tooltipParent.set(control);
-			};
-			const removeTooltip = () => tooltipParent.clear();
-
-			this.event.onPrepare((inputType, eh) => {
-				if (inputType === "Desktop") {
-					eh.subscribe(this.instance.TextButton.MouseEnter, createTooltip);
-					eh.subscribe(this.instance.TextButton.MouseLeave, removeTooltip);
-				} else if (inputType === "Touch") {
-					createTooltip();
-				} else if (inputType === "Gamepad") {
-					eh.subscribe(this.instance.TextButton.MouseEnter, createTooltip);
-					eh.subscribe(this.instance.TextButton.MouseLeave, removeTooltip);
-				}
-
-				if (inputType === "Gamepad") {
-					this.instance.Size = new UDim2(
-						this.instance.Size.X.Scale * 1.5,
-						this.instance.Size.X.Offset * 1.5,
-						this.instance.Size.Y.Scale * 1.5,
-						this.instance.Size.Y.Offset * 1.5,
-					);
-				}
-			});
 		}
 	}
 	export class Input extends Marker {
@@ -114,8 +87,9 @@ namespace Markers {
 					this.updateConnectedVisual(connected !== undefined);
 					this.children.clear();
 
-					if (connected) {
-						const from = componentMap.get(connected) as Output;
+					// a source outside the open block group has no marker to draw from
+					const from = connected && (componentMap.get(connected) as Output | undefined);
+					if (from) {
 						const wire = this.children.add(
 							MarkerWireVisualizer.Wire.create(
 								(gui.Size.X.Scale / ReplicatedStorage.Assets.Wires.WireMarker.Size.X.Scale) * 0.15,
@@ -158,7 +132,51 @@ namespace Markers {
 			this.instance.TextButton.Filled.Visible = false;
 		}
 	}
+
+	const guideColor = Color3.fromRGB(0, 255, 255);
+
+	/** A wire someone is being shown how to make: both markers outlined and a line between them until it is made */
+	export class Guide extends Component {
+		constructor(from: Output, to: Input) {
+			super();
+
+			const shown = this.parent(new ComponentChild(true));
+			const show = () => {
+				const visual = new Component();
+				for (const marker of [from, to]) {
+					const stroke = Element.create("UIStroke", {
+						Color: guideColor,
+						Thickness: 3,
+						ApplyStrokeMode: Enum.ApplyStrokeMode.Border,
+						Parent: marker.instance.TextButton,
+					});
+					visual.onDestroy(() => stroke.Destroy());
+				}
+
+				const line = visual.parent(MarkerWireVisualizer.Wire.create(0.1, from.position, to.position));
+				line.colors.set([guideColor]);
+				return visual;
+			};
+
+			this.event.subscribeObservable(
+				to.marker.connected,
+				(connected) => {
+					if (connected === from.marker) shown.clear();
+					else if (!shown.get()) shown.set(show());
+				},
+				true,
+			);
+		}
+	}
 }
+
+/** A wire for the tool to point out, from an output of one block to an input of another */
+export type WireGuide = {
+	readonly from: BlockUuid;
+	readonly output: string;
+	readonly to: BlockUuid;
+	readonly input: string;
+};
 
 namespace Scene {
 	export type WireToolSceneDefinition = GuiObject & {
@@ -171,7 +189,12 @@ namespace Scene {
 
 	@injectable
 	export class WireToolScene extends Component {
-		constructor(@inject tool: WireTool, @inject mainScreen: MainScreenLayout, @inject theme: Theme) {
+		constructor(
+			@inject tool: WireTool,
+			@inject mainScreen: MainScreenLayout,
+			@inject theme: Theme,
+			@inject keybinds: Keybinds,
+		) {
 			super();
 
 			const update = () => {
@@ -223,13 +246,15 @@ namespace Scene {
 				),
 			);
 
-			const cancelLayer = this.parentGui(mainScreen.bottom.push());
-			cancelLayer
-				.addButton("Cancel") //
-				.addButtonAction(() => {
+			const cancel = this.parent(
+				new Action(() => {
 					tool.stopDragging();
 					update();
-				});
+				}),
+			);
+			cancel.initKeybind(keybinds.fromDefinition(wireKeybinds.cancel));
+			const cancelLayer = this.parentGui(mainScreen.bottom.push());
+			cancelLayer.addButton("Cancel").subscribeToAction(cancel);
 
 			tool.selectedMarker.subscribe(update, true);
 			this.event.subscribe(GuiService.GetPropertyChangedSignal("SelectedObject"), update);
@@ -484,16 +509,23 @@ namespace Controllers {
 	}
 	@injectable
 	export class Gamepad extends Desktop implements IController {
-		constructor(markers: readonly Markers.Marker[], @inject clientBuilding: ClientBuilding) {
+		constructor(
+			markers: readonly Markers.Marker[],
+			@inject clientBuilding: ClientBuilding,
+			@inject keybinds: Keybinds,
+		) {
 			super(markers, clientBuilding);
 
-			this.event.onKeyDown("ButtonY", () => {
-				if (GamepadService.GamepadCursorEnabled) {
-					GamepadService.DisableGamepadCursor();
-				} else {
-					GamepadService.EnableGamepadCursor(undefined);
-				}
-			});
+			this.event.subscribeRegistration(() =>
+				keybinds.fromDefinition(wireKeybinds.markerSelection).onDown(() => {
+					if (GamepadService.GamepadCursorEnabled) {
+						GamepadService.DisableGamepadCursor();
+					} else {
+						GamepadService.EnableGamepadCursor(undefined);
+					}
+					return "Pass";
+				}),
+			);
 
 			this.onDisable(() => GamepadService.DisableGamepadCursor());
 		}
@@ -505,13 +537,16 @@ namespace Controllers {
 export class WireTool extends ToolBase {
 	readonly selectedMarker = new ObservableValue<Markers.Output | undefined>(undefined);
 	readonly hideConnected = new ObservableValue<boolean>(false);
+	readonly guides = new ObservableValue<readonly WireGuide[]>([]);
 	private readonly markers = this.parent(new ComponentChildren<Markers.Marker>(true));
+	private readonly guideVisuals = this.parent(new ComponentChildren<Markers.Guide>(true));
 	private readonly controllerContainer = this.parent(new ComponentChild<Controllers.IController>(true));
 
 	constructor(
 		@inject mode: BuildingMode,
 		@inject actionController: ActionController,
 		@inject private readonly blockList: BlockList,
+		@inject private readonly clientBuilding: ClientBuilding,
 		@inject di: DIContainer,
 	) {
 		super(mode);
@@ -548,9 +583,30 @@ export class WireTool extends ToolBase {
 			controller.selectedMarker.subscribe((m) => this.selectedMarker.set(m), true);
 		};
 		this.event.onPrepare(setController);
-		this.event.subInput((ih) => {
-			ih.onKeyDown("F", () => this.hideConnected.set(true));
-			ih.onKeyUp("F", () => this.hideConnected.set(false));
+		const refresh = () => {
+			this.createEverything();
+			setController();
+		};
+		this.event.subscribe(clientBuilding.pendingBlocks.changed, (pending) => {
+			if (pending === 0) refresh();
+		});
+		this.refreshOnArrival(
+			(instance) => instance.IsA("Model") && instance.Parent?.Name === "Blocks",
+			() => this.selectedMarker.get() !== undefined,
+			refresh,
+		);
+		this.event.subscribeRegistration(() => {
+			const hide = di.resolve<Keybinds>().fromDefinition(wireKeybinds.hideConnected);
+			return [
+				hide.onDown(() => {
+					this.hideConnected.set(true);
+					return "Pass";
+				}),
+				hide.onUp(() => {
+					this.hideConnected.set(false);
+					return "Pass";
+				}),
+			];
 		});
 
 		this.event.subscribeObservable(this.hideConnected, (active) => {
@@ -561,6 +617,23 @@ export class WireTool extends ToolBase {
 			}
 		});
 		this.onDisable(() => this.hideConnected.set(false));
+		this.event.subscribeObservable(this.guides, () => this.showGuides());
+	}
+
+	private showGuides() {
+		this.guideVisuals.clear();
+
+		const markers = this.markers.getAll();
+		const find = (uuid: BlockUuid, id: string) =>
+			markers.find((m) => m.data.id === id && BlockManager.manager.uuid.get(m.block) === uuid);
+
+		for (const guide of this.guides.get()) {
+			const from = find(guide.from, guide.output);
+			const to = find(guide.to, guide.input);
+			if (!(from instanceof Markers.Output) || !(to instanceof Markers.Input)) continue;
+
+			this.guideVisuals.add(new Markers.Guide(from, to));
+		}
 	}
 
 	stopDragging() {
@@ -568,15 +641,51 @@ export class WireTool extends ToolBase {
 	}
 
 	private createEverything() {
+		// created once they finish
+		if (this.clientBuilding.pendingBlocks.get() !== 0) {
+			this.guideVisuals.clear();
+			this.markers.clear();
+			return;
+		}
+
 		this.createEverythingOnPlot(this.targetPlot.get());
 	}
 	private createEverythingOnPlot(plot: SharedPlot) {
+		this.hasArrivals = false;
+		this.guideVisuals.clear();
 		this.markers.clear();
 
 		const components = new Map<BlockWireManager.Markers.Marker, Markers.Marker>();
-		for (const [uuid, markers] of BlockWireManager.fromPlot(plot, this.blockList)) {
+		const plotMarkers = BlockWireManager.fromPlot(plot, this.blockList);
+
+		// a block out of reach keeps only the connectors wired to a block in reach, so every wire into or out of the
+		// open group still shows
+		const outside = (uuid: BlockUuid) => isOutOfReach(plot.getBlock(uuid));
+		const linked = new Set<BlockWireManager.Markers.Marker>();
+		for (const [, markers] of plotMarkers) {
+			for (const [, marker] of pairs(markers)) {
+				if (!(marker instanceof BlockWireManager.Markers.Input)) continue;
+
+				const from = marker.connected.get();
+				if (!from || outside(marker.data.blockUuid) === outside(from.data.blockUuid)) continue;
+
+				linked.add(marker);
+				linked.add(from);
+			}
+		}
+
+		for (const [uuid, markers] of plotMarkers) {
+			const isOutside = outside(uuid);
+			if (isOutside && !markers.any((_, marker) => linked.has(marker))) continue;
+
 			const slots = MarkerWireVisualizer.newConnectorSlots();
-			const size = markers.size();
+			const isHidden = (marker: BlockWireManager.Markers.Marker) => {
+				const configDef = this.blockList.blocks[marker.data.blockId]?.logic?.definition;
+				return (
+					(configDef?.input[marker.data.id] ?? configDef?.output[marker.data.id])?.connectorHidden === true
+				);
+			};
+			const size = markers.count((_, marker) => !isHidden(marker));
 
 			for (const [, marker] of pairs(markers)) {
 				const block = this.blockList.blocks[marker.data.blockId];
@@ -584,10 +693,7 @@ export class WireTool extends ToolBase {
 
 				const configDef = block.logic?.definition;
 				if (!configDef) continue;
-
-				if ((configDef.input[marker.data.id] ?? configDef.output[marker.data.id]).connectorHidden) {
-					continue;
-				}
+				if (isHidden(marker)) continue;
 
 				const offset = MarkerWireVisualizer.resolveConnectorOffset(
 					block.markerPositions,
@@ -597,6 +703,7 @@ export class WireTool extends ToolBase {
 					size,
 					slots,
 				);
+				if (isOutside && !linked.has(marker)) continue;
 
 				const blockInstance = plot.getBlock(uuid);
 				if (!blockInstance.PrimaryPart) {
@@ -623,10 +730,14 @@ export class WireTool extends ToolBase {
 		for (const [, component] of components) {
 			this.markers.add(component);
 		}
+		this.showGuides();
 	}
 
 	getDisplayName(): string {
 		return "Wiring";
+	}
+	getSelectKeybind(): KeybindDefinition {
+		return wireKeybinds.select;
 	}
 
 	getImageID(): string {
@@ -635,8 +746,8 @@ export class WireTool extends ToolBase {
 
 	protected getTooltips(): readonly Tooltip[] {
 		return [
-			{ keys: [["F"]], text: "Hide connected markers" },
-			{ keys: [["ButtonY"]], text: "Marker selection mode" },
+			{ keys: wireKeybinds.hideConnected.keys, text: "Hide connected markers" },
+			{ keys: wireKeybinds.markerSelection.keys, text: "Marker selection mode" },
 			{ keys: [["ButtonA"]], text: "Click on marker" },
 			{ keys: [["ButtonX"]], text: "Cancel selection" },
 			{ keys: [["ButtonB"]], text: "Unequip" },

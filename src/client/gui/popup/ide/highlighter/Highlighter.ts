@@ -10,6 +10,19 @@ interface ObjectData {
 	labels: TextLabel[]; // [lineNumber - 1]
 	lines: string[]; // [lineNumber - 1]
 	unknownTokens: ReadonlySet<string>; // identifiers not defined anywhere in the file — flagged red
+	diagnostics: ReadonlyMap<number, LineDiagnostic>; // by line number
+}
+
+/** A problem shown on its line: the line marked in its color, and the message after the code */
+export type LineDiagnostic = { readonly message: string; readonly color: Color3 };
+
+function withDiagnostic(data: ObjectData, lineNumber: number, code: string): string {
+	const diagnostic = data.diagnostics.get(lineNumber);
+	if (!diagnostic) return code;
+
+	const color = diagnostic.color.ToHex();
+	const message = Strings.sanitizeRichText(diagnostic.message);
+	return `<mark color="#${color}" transparency="0.85">${code}<font color="#${color}">    ${message}</font></mark>`;
 }
 
 const textObjectData = new Map<TextBox, ObjectData>();
@@ -22,17 +35,24 @@ function getLabelingInfo(textObject: TextBox) {
 	const src = Utility.convertTabsToSpaces(Utility.removeControlChars(textObject.Text));
 	const numLines = src.split("\n").size();
 
-	const textBounds = Utility.getTextBounds(textObject);
-	const textHeight = textBounds.Y / numLines;
+	// measured: TextBounds is current in the same step as a Text write and counts empty lines
+	const textHeight = textObject.TextBounds.Y / numLines;
+	const innerAbsoluteSize = Utility.getInnerAbsoluteSize(textObject);
+	// not laid out yet; the TextBounds and AbsoluteSize signals align the labels once it is
+	if (textHeight !== textHeight || innerAbsoluteSize.Y <= 0) return undefined;
 
 	return {
 		data,
 		textHeight,
-		innerAbsoluteSize: Utility.getInnerAbsoluteSize(textObject),
+		innerAbsoluteSize,
 		textColor: Theme.colors.iden!,
 		textFont: textObject.FontFace,
 		textSize: textObject.TextSize,
-		labelSize: new UDim2(1, 0, 0, math.ceil(textHeight)),
+		// height by scale like Position: an offset is multiplied by the UIScale above, and a label taller than its
+		// line reaches past the text and grows the AutomaticSize box it is positioned against.
+		// no width: one by scale widens the box when the box has a UIScale of its own (measured), and the text is
+		// drawn past the label's edge
+		labelSize: UDim2.fromScale(0, textHeight / innerAbsoluteSize.Y),
 	};
 }
 
@@ -50,11 +70,18 @@ function alignLabels(textObject: TextBox) {
 	}
 }
 
+// a label kept past the last line holds its place, and stretches the AutomaticSize box the labels are positioned against
+function trimLabels(labels: TextLabel[], count: number) {
+	while (labels.size() > count) labels.pop()!.Destroy();
+}
+
 function populateLabels(textObject: TextBox) {
 	const src = Utility.convertTabsToSpaces(Utility.removeControlChars(textObject.Text));
 
 	const data = textObjectData.get(textObject);
 	if (data === undefined || data.text === src) return;
+	// a TextBox refuses Text over 200000 characters
+	if (src.size() > 200000) return;
 
 	textObject.Text = src;
 
@@ -67,19 +94,14 @@ function populateLabels(textObject: TextBox) {
 
 	// shortcut empty textObjects
 	if (src === "") {
-		for (const label of lineLabels) {
-			// a comparison is faster than a wasteful property write
-			if (label.Text !== "") {
-				label.Text = "";
-			}
-		}
+		trimLabels(lineLabels, 0);
 		return;
 	}
 
 	const idenColor = Theme.colors.iden!;
 	const unknownColor = Theme.colors.unknown ?? idenColor;
 	const unknownTokens = data.unknownTokens;
-	const labelingInfo = getLabelingInfo(textObject)!;
+	const labelingInfo = getLabelingInfo(textObject);
 
 	const richTextBuffer: string[] = [];
 	let lineNumber = 1;
@@ -108,14 +130,16 @@ function populateLabels(textObject: TextBox) {
 				newLabel.Text = "";
 				newLabel.TextXAlignment = Enum.TextXAlignment.Left;
 				newLabel.TextYAlignment = Enum.TextYAlignment.Top;
-				newLabel.TextColor3 = labelingInfo.textColor;
-				newLabel.FontFace = labelingInfo.textFont;
-				newLabel.TextSize = labelingInfo.textSize;
-				newLabel.Size = labelingInfo.labelSize;
-				newLabel.Position = UDim2.fromScale(
-					0,
-					(labelingInfo.textHeight * (lineNumber - 1)) / labelingInfo.innerAbsoluteSize.Y,
-				);
+				newLabel.TextColor3 = idenColor;
+				newLabel.FontFace = textObject.FontFace;
+				newLabel.TextSize = textObject.TextSize;
+				if (labelingInfo !== undefined) {
+					newLabel.Size = labelingInfo.labelSize;
+					newLabel.Position = UDim2.fromScale(
+						0,
+						(labelingInfo.textHeight * (lineNumber - 1)) / labelingInfo.innerAbsoluteSize.Y,
+					);
+				}
 
 				newLabel.Parent = textObject.FindFirstChild("SyntaxHighlights");
 				lineLabels[lineNumber - 1] = newLabel;
@@ -125,7 +149,7 @@ function populateLabels(textObject: TextBox) {
 			// multiline token: flush the current line and move to the next
 			if (l > 0) {
 				if (lines[lineNumber - 1] !== previousLines[lineNumber - 1]) {
-					lineLabels[lineNumber - 1].Text = richTextBuffer.join("");
+					lineLabels[lineNumber - 1].Text = withDiagnostic(data, lineNumber, richTextBuffer.join(""));
 				}
 				lineNumber += 1;
 				table.clear(richTextBuffer);
@@ -146,15 +170,10 @@ function populateLabels(textObject: TextBox) {
 
 	// set the final line
 	if (richTextBuffer.size() > 0 && lineLabels[lineNumber - 1] !== undefined) {
-		lineLabels[lineNumber - 1].Text = richTextBuffer.join("");
+		lineLabels[lineNumber - 1].Text = withDiagnostic(data, lineNumber, richTextBuffer.join(""));
 	}
 
-	// clear unused line labels
-	for (let l = lineNumber; l < lineLabels.size(); l++) {
-		if (lineLabels[l].Text !== "") {
-			lineLabels[l].Text = "";
-		}
-	}
+	trimLabels(lineLabels, lineNumber);
 }
 
 /**
@@ -190,6 +209,31 @@ export namespace Highlighter {
 		populateLabels(textObject);
 	}
 
+	/** Shows each problem on its line, by line number of the box's text, and re-renders only the lines whose problem changed */
+	export function setDiagnostics(textObject: TextBox, diagnostics: ReadonlyMap<number, LineDiagnostic>): void {
+		const data = textObjectData.get(textObject);
+		if (data === undefined) return;
+
+		const previous = data.diagnostics;
+		data.diagnostics = diagnostics;
+
+		const same = (a?: LineDiagnostic, b?: LineDiagnostic) => a?.message === b?.message && a?.color === b?.color;
+		let changed = false;
+		for (const lines of [previous, diagnostics]) {
+			for (const [lineNumber] of lines) {
+				if (same(previous.get(lineNumber), diagnostics.get(lineNumber))) continue;
+				if (lineNumber > data.lines.size()) continue;
+
+				data.lines[lineNumber - 1] = "\0";
+				changed = true;
+			}
+		}
+		if (!changed) return;
+
+		data.text = "\0";
+		populateLabels(textObject);
+	}
+
 	export function highlight(textObject: TextBox): () => void {
 		const existing = cleanups.get(textObject);
 		if (existing !== undefined) {
@@ -217,7 +261,13 @@ export namespace Highlighter {
 			lineFolder = newFolder;
 		}
 
-		textObjectData.set(textObject, { text: "", labels: [], lines: [], unknownTokens: new Set() });
+		textObjectData.set(textObject, {
+			text: "",
+			labels: [],
+			lines: [],
+			unknownTokens: new Set(),
+			diagnostics: new Map(),
+		});
 
 		const connections: RBXScriptConnection[] = [];
 		const cleanup = () => {
@@ -242,6 +292,7 @@ export namespace Highlighter {
 		connections.push(textObject.GetPropertyChangedSignal("TextBounds").Connect(() => alignLabels(textObject)));
 		connections.push(textObject.GetPropertyChangedSignal("AbsoluteSize").Connect(() => alignLabels(textObject)));
 		connections.push(textObject.GetPropertyChangedSignal("FontFace").Connect(() => alignLabels(textObject)));
+		connections.push(textObject.GetPropertyChangedSignal("TextSize").Connect(() => alignLabels(textObject)));
 
 		populateLabels(textObject);
 		alignLabels(textObject);

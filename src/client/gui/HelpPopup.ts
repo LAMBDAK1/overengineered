@@ -1,30 +1,41 @@
-import { HelpBuilding } from "client/gui/help/HelpBuilding";
-import { HelpCamera } from "client/gui/help/HelpCamera";
-import { HelpConfiguring } from "client/gui/help/HelpConfiguring";
-import { HelpDeleting } from "client/gui/help/HelpDeleting";
-import { HelpEditing } from "client/gui/help/HelpEditing";
-import { HelpGettingStarted } from "client/gui/help/HelpGettingStarted";
-import { HelpHandyButtons } from "client/gui/help/HelpHandyButtons";
-import { HelpPainting } from "client/gui/help/HelpPainting";
-import { HelpRiding } from "client/gui/help/HelpRiding";
-import { HelpSaving } from "client/gui/help/HelpSaving";
-import { HelpSettingsMenu } from "client/gui/help/HelpSettingsMenu";
-import { HelpTopBar } from "client/gui/help/HelpTopBar";
-import { HelpTriangles } from "client/gui/help/HelpTriangles";
-import { HelpWelding } from "client/gui/help/HelpWelding";
-import { HelpWiring } from "client/gui/help/HelpWiring";
+import { ClientTelemetry } from "client/ClientTelemetry";
+import { BlockPhotos } from "client/gui/help/BlockPhotos";
+import { HelpArticle } from "client/gui/help/HelpArticle";
+import {
+	HelpBuilding,
+	HelpBuildingTool,
+	HelpConfiguringTool,
+	HelpDeletingTool,
+	HelpEditingTool,
+	HelpGettingStarted,
+	HelpGroupTool,
+	HelpPaintingTool,
+	HelpRules,
+	HelpShapeTool,
+	HelpTips,
+	HelpAboutGame,
+	HelpWeldingTool,
+	HelpWiring,
+} from "client/gui/help/HelpGuides";
+import { Ponder } from "client/ponders/Ponder";
+import { CarTutorial } from "client/tutorial2/tutorials/CarTutorial";
+import { PlaneTutorial } from "client/tutorial2/tutorials/PlaneTutorial";
 import { AnimationWrapperComponent } from "engine/client/gui/AnimationWrapperComponent";
 import { ButtonControl } from "engine/client/gui/Button";
 import { ButtonAnimatedClickComponent } from "engine/client/gui/ButtonAnimatedClickComponent";
 import { Control } from "engine/client/gui/Control";
 import { Interface } from "engine/client/gui/Interface";
+import { Keybinds } from "engine/client/Keybinds";
 import { Component } from "engine/shared/component/Component";
 import { ComponentChild } from "engine/shared/component/ComponentChild";
 import { ComponentChildren } from "engine/shared/component/ComponentChildren";
 import { Transforms } from "engine/shared/component/Transforms";
 import { ObservableValue } from "engine/shared/event/ObservableValue";
-import type { HelpArticle, HelpArticleDefinition } from "client/gui/help/HelpArticle";
+import type { HelpArticleDefinition } from "client/gui/help/HelpArticle";
+import type { PopupController } from "client/gui/PopupController";
 import type { Theme } from "client/Theme";
+import type { TutorialService } from "client/tutorial2/TutorialService";
+import type { BlockHelpPage } from "shared/blocks/Block";
 
 export type HelpArticleCtor = new (gui: HelpArticleDefinition) => HelpArticle;
 
@@ -39,7 +50,7 @@ export type HelpIndexDefinition = ScrollingFrame & {
 export class HelpIndex extends Control<HelpIndexDefinition> {
 	private readonly chapterTemplate;
 	private readonly sectionTemplate;
-	private order = 1;
+	private readonly items: GuiObject[] = [];
 
 	constructor(gui: HelpIndexDefinition) {
 		super(gui);
@@ -50,7 +61,7 @@ export class HelpIndex extends Control<HelpIndexDefinition> {
 	addChapter(name: string) {
 		const heading = this.parent(new Control(this.chapterTemplate()));
 		heading.instance.Text = name.upper();
-		heading.instance.LayoutOrder = this.order++;
+		this.place(heading.instance);
 		return heading;
 	}
 	addSection(name: string, action: () => void) {
@@ -58,9 +69,33 @@ export class HelpIndex extends Control<HelpIndexDefinition> {
 		button.instance.TextLabel.Text = name;
 		button.addButtonAction(action);
 		button.getComponent(ButtonAnimatedClickComponent);
-		// the click animation moves the button into this wrapper on enable, so the list lays out the wrapper
-		button.getComponent(AnimationWrapperComponent).wrapper.LayoutOrder = this.order++;
+		this.place(HelpIndex.itemOf(button));
 		return button;
+	}
+	/** The click animation moves a section button into this wrapper on enable, so the list lays out the wrapper */
+	static itemOf(section: Control): GuiObject {
+		return section.getComponent(AnimationWrapperComponent).wrapper;
+	}
+
+	/** Lists only `shown` (from {@link itemOf}), in that order and without chapter headings; `undefined` lists all */
+	filter(shown: readonly GuiObject[] | undefined) {
+		this.gui.CanvasPosition = Vector2.zero;
+		for (let i = 0; i < this.items.size(); i++) {
+			this.items[i].Visible = shown === undefined;
+			this.items[i].LayoutOrder = i + 1;
+		}
+		if (!shown) return;
+
+		for (let i = 0; i < shown.size(); i++) {
+			shown[i].Visible = true;
+			shown[i].LayoutOrder = i + 1;
+		}
+	}
+
+	private place<T extends GuiObject>(item: T): T {
+		this.items.push(item);
+		item.LayoutOrder = this.items.size();
+		return item;
 	}
 }
 
@@ -91,6 +126,8 @@ export class HelpPages extends Component {
 	private page = 0;
 	private readonly pageChanged = new ObservableValue(0);
 	private finish?: { readonly text: string; readonly action: () => void };
+	private readonly newArticle: () => HelpArticleDefinition;
+	private texts?: readonly string[];
 
 	constructor(page: HelpPageDefinition, footer: HelpFooterDefinition) {
 		super();
@@ -110,10 +147,12 @@ export class HelpPages extends Component {
 			articleTemplate.ImageTemplate,
 			articleTemplate.FlowTemplate,
 			articleTemplate.ButtonTemplate,
+			articleTemplate.CodeTemplate,
 		]) {
 			child.Visible = false;
 		}
 		const newArticle = this.asTemplate(articleTemplate);
+		this.newArticle = newArticle;
 		const content = this.parent(new ComponentChild<HelpArticle>(true)).withParentInstance(page);
 
 		const newDot = this.asTemplate(footer.Pages.DotTemplate);
@@ -162,6 +201,19 @@ export class HelpPages extends Component {
 		this.sections.push(clazz);
 		return this.sections.size() - 1;
 	}
+	sectionCount() {
+		return this.sections.size();
+	}
+	/** Each section's {@link HelpArticle.searchText}, by section index; every article is built once, on the first call */
+	searchTexts(): readonly string[] {
+		this.texts ??= this.sections.map((clazz) => {
+			const article = new clazz(this.newArticle());
+			const text = article.searchText();
+			article.destroy();
+			return text;
+		});
+		return this.texts;
+	}
 	/** Keeps Next on the last page, labelled `text`, running `action` instead of stopping there */
 	setFinish(text: string, action: () => void) {
 		this.finish = { text, action };
@@ -202,6 +254,7 @@ template.Visible = false;
 export type HelpPopupDefinition = GuiObject & {
 	readonly Heading: GuiObject & {
 		readonly TitleLabel: TextLabel;
+		readonly SearchTextBox: TextBox;
 		readonly CloseButton: GuiButton;
 	};
 	readonly Content: GuiObject & {
@@ -218,57 +271,201 @@ export class HelpPopup extends Control<HelpPopupDefinition> {
 		const gui = template.Clone();
 		super(gui);
 
-		this.$onInjectAuto((theme: Theme) => {
-			const pages = this.parent(new HelpPages(gui.Content.Page, gui.Footer));
-			const index = this.parent(new HelpIndex(gui.Content.Sidebar.Sections));
+		this.$onInjectAuto(
+			(
+				theme: Theme,
+				blockList: BlockList,
+				keybinds: Keybinds,
+				di: DIContainer,
+				popupController: PopupController,
+			) => {
+				const pages = this.parent(new HelpPages(gui.Content.Page, gui.Footer));
+				const index = this.parent(new HelpIndex(gui.Content.Sidebar.Sections));
 
-			const sectionButtons: GuiObject[] = [];
-			const addSection = (name: string, clazz: HelpArticleCtor) => {
-				const at = pages.addSection(clazz);
-				sectionButtons.push(index.addSection(name, () => pages.open(at, 0)).instance);
-			};
+				const sectionButtons: GuiObject[] = [];
+				const listed: { readonly name: string; readonly item: GuiObject }[] = [];
+				const addSection = (name: string, clazz: HelpArticleCtor) => {
+					const at = pages.addSection(clazz);
+					const button = index.addSection(name, () => pages.open(at, 0));
+					listed.push({ name: name.lower(), item: HelpIndex.itemOf(button) });
+					sectionButtons.push(button.instance);
+				};
 
-			index.addChapter("Basics");
-			{
-				addSection("Getting started", HelpGettingStarted);
-				addSection("Building", HelpBuilding);
-				addSection("Editing", HelpEditing);
-				addSection("Deleting", HelpDeleting);
-			}
-			index.addChapter("Tools");
-			{
-				addSection("Painting", HelpPainting);
-				addSection("Welding", HelpWelding);
-				addSection("Triangles", HelpTriangles);
-			}
-			index.addChapter("Logic");
-			{
-				addSection("Wiring", HelpWiring);
-				addSection("Configuring", HelpConfiguring);
-			}
-			index.addChapter("Playing");
-			{
-				addSection("Ride Mode", HelpRiding);
-				addSection("Camera", HelpCamera);
-				addSection("Saving builds", HelpSaving);
-			}
-			index.addChapter("Menus");
-			{
-				addSection("Top bar", HelpTopBar);
-				addSection("Handy buttons", HelpHandyButtons);
-				addSection("Settings", HelpSettingsMenu);
-			}
-
-			const activeColor = theme.get("buttonActive");
-			const idleColor = theme.get("backgroundSecondary");
-			this.event.subscribeObservable(pages.section, (sectionIndex) => {
-				for (let i = 0; i < sectionButtons.size(); i++) {
-					sectionButtons[i].BackgroundColor3 = i === sectionIndex ? activeColor.get() : idleColor.get();
+				index.addChapter("Basics");
+				{
+					addSection("Getting started", HelpGettingStarted);
+					addSection("Building", HelpBuilding);
+					addSection("Tips", HelpTips);
+					addSection("Rules", HelpRules);
+					addSection("About the game", HelpAboutGame);
 				}
-			});
+				index.addChapter("Tools");
+				{
+					addSection("Building tool", HelpBuildingTool);
+					addSection("Editing tool", HelpEditingTool);
+					addSection("Deleting tool", HelpDeletingTool);
+					addSection("Configuring tool", HelpConfiguringTool);
+					addSection("Wiring tool", HelpWiring);
+					addSection("Welding tool", HelpWeldingTool);
+					addSection("Painting tool", HelpPaintingTool);
+					addSection("Shape tool", HelpShapeTool);
+					addSection("Group tool", HelpGroupTool);
+				}
 
-			this.parent(new ButtonControl(gui.Heading.CloseButton, () => this.destroy()));
-			pages.open(0, 0);
-		});
+				const tutorials = di.tryResolve<TutorialService>();
+				if (tutorials && !tutorials.allTutorials.isEmpty()) {
+					index.addChapter("Tutorials");
+					for (const tutorial of tutorials.allTutorials) {
+						if (tutorial === CarTutorial || tutorial === PlaneTutorial) continue; // fixme: not ready yet
+
+						const start = () => {
+							this.destroy();
+							task.spawn(() => tutorials.run(tutorial));
+						};
+						addSection(
+							tutorial.description,
+							class extends HelpArticle {
+								constructor(gui: HelpArticleDefinition) {
+									super(gui);
+									this.addPage(tutorial.description);
+									if (tutorial.photo) {
+										this.addImage(tutorial.photo.image, undefined, {
+											aspect: tutorial.photo.aspect,
+											capped: true,
+										});
+									}
+									if (tutorial.about !== undefined) this.addBody(tutorial.about);
+									this.addBody("Starting a tutorial clears your plot. Save your build first.");
+									this.addButton("Start", start);
+								}
+							},
+						);
+					}
+				}
+
+				const withPages = blockList.sorted
+					.filter((b) => b.page !== undefined && !b.hidden)
+					.sort((left, right) => left.displayName.lower() < right.displayName.lower());
+
+				// blocks sharing a page are listed once, under the page's family name
+				const sections: { name: string; page: BlockHelpPage; members: (typeof withPages)[number][] }[] = [];
+				const byPage = new Map<BlockHelpPage, (typeof sections)[number]>();
+				for (const block of withPages) {
+					const page = block.page!;
+					const section = byPage.get(page);
+					if (section) {
+						section.members.push(block);
+						continue;
+					}
+
+					const created = { name: page.family ?? block.displayName, page, members: [block] };
+					byPage.set(page, created);
+					sections.push(created);
+				}
+				sections.sort((left, right) => left.name.lower() < right.name.lower());
+
+				if (!sections.isEmpty()) {
+					index.addChapter("Blocks");
+					const first = pages.sectionCount();
+					const last = first + sections.size() - 1;
+					const sectionOf = new Map<string, { readonly name: string; readonly at: number }>();
+					for (let i = 0; i < sections.size(); i++) {
+						const { name, members } = sections[i];
+						for (const member of members) sectionOf.set(member.id, { name, at: first + i });
+					}
+					index.addSection("Discover", () => {
+						let at = math.random(first, last);
+						// skips the page already open, so each press moves somewhere new
+						if (at === pages.section.get() && last > first) at = at === last ? first : at + 1;
+						pages.open(at, 0);
+					});
+					for (const { name, page: blockPage, members } of sections) {
+						addSection(
+							name,
+							class extends HelpArticle {
+								constructor(gui: HelpArticleDefinition) {
+									super(gui);
+									blockPage.write(this);
+
+									const links = (blockPage.related ?? []).mapFiltered((id) => sectionOf.get(id));
+									if (!links.isEmpty()) {
+										this.addHeader("See also");
+										for (const link of links)
+											this.addButton(link.name, () => pages.open(link.at, 0));
+									}
+
+									// a block that also has a ponder links to it from the end of its page
+									for (const member of members) {
+										if (!member.ponder) continue;
+
+										this.addButton(`View Ponder: ${member.displayName}`, () => {
+											ClientTelemetry.featureUsed("ponder");
+											Ponder.open(member, blockList, popupController);
+										});
+									}
+								}
+
+								override addPage(title: string) {
+									const page = this.pageCount() + 1;
+									super.addPage(page === 1 ? `About ${name}` : title);
+
+									let photo: ReturnType<typeof BlockPhotos.get>;
+									for (const member of members) {
+										photo = BlockPhotos.get(member.id, page);
+										if (photo) break;
+									}
+									if (!photo) return;
+
+									this.addImage(photo.image, undefined, {
+										aspect: BlockPhotos.aspect,
+										capped: true,
+										rect: { offset: photo.offset, size: photo.size },
+									});
+								}
+							},
+						);
+					}
+				}
+
+				const activeColor = theme.get("buttonActive");
+				const idleColor = theme.get("backgroundSecondary");
+				this.event.subscribeObservable(pages.section, (sectionIndex) => {
+					for (let i = 0; i < sectionButtons.size(); i++) {
+						sectionButtons[i].BackgroundColor3 = i === sectionIndex ? activeColor.get() : idleColor.get();
+					}
+				});
+
+				const search = gui.Heading.SearchTextBox;
+				// the block menu's search shortcut; -1 runs before its own subscription, which focuses the block search
+				const searchKeybind = Keybinds.definitions.get("build_block_search");
+				if (searchKeybind) {
+					this.event.subscribeRegistration(() =>
+						keybinds.fromDefinition(searchKeybind).onDown(() => {
+							search.CaptureFocus();
+							return "Sink";
+						}, -1),
+					);
+				}
+				this.event.subscribe(search.GetPropertyChangedSignal("Text"), () => {
+					const query = search.Text.trim().fullLower();
+					if (query === "") {
+						index.filter(undefined);
+						return;
+					}
+
+					const texts = pages.searchTexts();
+					const byTitle = listed.filter(({ name }) => name.find(query, 1, true)[0] !== undefined);
+					const byText = listed.filter(
+						({ name }, i) =>
+							name.find(query, 1, true)[0] === undefined &&
+							texts[i].find(query, 1, true)[0] !== undefined,
+					);
+					index.filter([...byTitle, ...byText].map(({ item }) => item));
+				});
+
+				this.parent(new ButtonControl(gui.Heading.CloseButton, () => this.destroy()));
+				pages.open(0, 0);
+			},
+		);
 	}
 }

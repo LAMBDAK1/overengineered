@@ -74,6 +74,10 @@ See `src/server/blocks/logic/TracerBlockServerLogic.ts` for a canonical two-tier
 - Never index an enum or lookup table with a loosely-typed field. `Enum.Whatever[payload.field]` yields `nil` for an unknown name, and assigning `nil` to an Enum property raises.
 - `t.any.as<T>()` is a **compile-time cast with no runtime effect** — it validates nothing. Neither does `.as<>()` on any other checker.
 - Constraints spanning two fields (a buffer whose length must match a `size` field) cannot be expressed in the type; check them at the top of the handler and return.
+- **Don't require a block's children in the type** (`t.instanceTree("Model", { Ray: … })`). An update already on its
+  way when the server destroys the block (leaving ride mode, damage) arrives for a model whose children are gone, and a
+  failed check kicks the sender. Check for `t.instance("Model")` and test the children in the receiving callback, as
+  `LaserBlock` now does; that kicked players with "Network error at laser_update".
 
 The codebase carries exactly one deliberate `t.any` (`RadioTransmitterBlock`'s `value`): whether the value is
 valid depends on the payload's `valueType` field, which no single-field type can state. It is sound only because
@@ -96,6 +100,8 @@ add a consumer of `RadioSendData`, it must run the same check.
 **Weapon damage modifiers are sequential, not override (Balatro-style).** `applyModifiers(base, modifiers, key)` in `BaseProjectileLogic.ts` folds an *ordered* list left-to-right: for each modifier carrying that `key`, `value *= mv.value` when `isRelative`, else `value += mv.value`. Order matters — `+5` then `×2` is `(base + 5) * 2`, not `(base + 5×2)`. Each stat (`impactDamage`, `heatDamage`, `explosiveDamage`, `speedModifier`, `lifetimeModifier`) is reduced **independently** over the same ordered list. The per-output list is assembled by `ModuleCollection.recalc` from the module graph in path order: the emitter's own modifier → connected upgrades → the `1/N` split-ratio for multiple outputs. It is *not* a collapse-to-one-value override — an older `calculateTotalModifier` did that and was a bug.
 
 **Welding a character to a block is decided by the assembly root, and every machine must pick the same one.** Physics replication follows the root: the owner sends it, and a client that picked a different part applies nothing, so the character freezes on that client's screen while looking fine to its owner. Root choice ranks `Massless` first, then `RootPriority`, then size. `OtherPlayersController` makes other players' characters massless locally, so anything that can differ per client changes the answer; `HumanoidRootPart` is exempt from that for this reason (`Massless` is ignored on a root anyway). `BackMountBlockServerLogic` sets `RootPriority` on it and waits before creating the joint, so the priority reaches everyone first; the joint also keeps the root still, so the block's client moves the character to the mount first, leaving the weld nothing to move on a level build. Verified in a Server & Clients test: the freeze only appears with two clients, and a large block hides it because then both clients pick the block.
+
+**A part resized on clients only must never be able to become the root by its size.** The Solid Rocket Motor's Body shortens on clients; once it was smaller than another block, the owner's root changed and the server's did not, and the machine froze for both. Its asset has `RootPriority` -1 for that. Setting `Position` on the root of an assembly another player simulates also stops it on this screen: resize the root in place and move the other parts to it (`receiveFuel` in `SolidRocketMotorBlock.ts`). Both measured in a Server & Clients test.
 
 **Server-sent effects wait for the client to load.** A player joins `ServerPlayersController.getPlayers()` at
 `player_init`, but their client only connects its effect listeners when its host is built, and sends `player_loaded`

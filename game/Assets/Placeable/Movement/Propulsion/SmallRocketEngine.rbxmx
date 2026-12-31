@@ -11,7 +11,7 @@
       <token name="LevelOfDetail">0</token>
       <CoordinateFrame name="ModelMeshCFrame">
         <X>0</X>
-        <Y>0</Y>
+        <Y>48</Y>
         <Z>0</Z>
         <R00>1</R00>
         <R01>0</R01>
@@ -37,6 +37,7 @@
       <BinaryString name="SerializedOverrides">
       </BinaryString>
       <SharedString name="SlimHash">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
+      <SharedString name="SlimNormalizationData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
       <int64 name="SourceAssetId">-1</int64>
       <BinaryString name="Tags"></BinaryString>
       <OptionalCoordinateFrame name="WorldPivotData">
@@ -59,7 +60,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>47.935326</X>
-          <Y>-16379.4375</Y>
+          <Y>-16331.4375</Y>
           <Z>42.500076</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -221,10 +222,23 @@
             <Y>0</Y>
             <Z>0</Z>
           </Vector3>
+          <NumberSequence name="AlphaErosion">0 0 0 1 0 0 </NumberSequence>
           <BinaryString name="AttributesSerialize"></BinaryString>
+          <NumberSequence name="BaseWarpStrength">0 1 0 1 1 0 </NumberSequence>
           <float name="Brightness">8</float>
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
           <ColorSequence name="Color">0 1 0.98039216 0.7254902 0 0.08681135 0.8862745 0.87058824 0.43137255 0 1 0 0 0 0 </ColorSequence>
+          <Content name="DetailContent">
+            <uri>rbxassetid://122825750317644</uri>
+          </Content>
+          <bool name="DetailEnabled">false</bool>
+          <NumberRange name="DetailRotSpeed">0 0 </NumberRange>
+          <NumberRange name="DetailRotation">0 0 </NumberRange>
+          <NumberSequence name="DetailScrollSpeedX">0 0 0 1 0 0 </NumberSequence>
+          <NumberSequence name="DetailScrollSpeedY">0 0 0 1 0 0 </NumberSequence>
+          <NumberSequence name="DetailSize">0 1 0 1 1 0 </NumberSequence>
+          <NumberSequence name="DetailSquash">0 0 0 1 0 0 </NumberSequence>
+          <NumberSequence name="DetailWarpStrength">0 1 0 1 1 0 </NumberSequence>
           <float name="Drag">1</float>
           <token name="EmissionDirection">0</token>
           <bool name="Enabled">false</bool>
@@ -266,6 +280,16 @@
           <float name="TimeScale">1</float>
           <NumberSequence name="Transparency">0 0 0 1 0 0 </NumberSequence>
           <float name="VelocityInheritance">0</float>
+          <Content name="WarpContent">
+            <uri>rbxassetid://109051681185542</uri>
+          </Content>
+          <bool name="WarpEnabled">false</bool>
+          <NumberRange name="WarpRotSpeed">0 0 </NumberRange>
+          <NumberRange name="WarpRotation">0 0 </NumberRange>
+          <NumberSequence name="WarpScrollSpeedX">0 0 0 1 0 0 </NumberSequence>
+          <NumberSequence name="WarpScrollSpeedY">0 0 0 1 0 0 </NumberSequence>
+          <NumberSequence name="WarpSize">0 1 0 1 1 0 </NumberSequence>
+          <NumberSequence name="WarpSquash">0 0 0 1 0 0 </NumberSequence>
           <bool name="WindAffectsDrag">true</bool>
           <float name="ZOffset">0</float>
         </Properties>
@@ -307,7 +331,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>44.96288</X>
-            <Y>-16379.4375</Y>
+            <Y>-16331.4375</Y>
             <Z>42.500084</Z>
             <R00>-1</R00>
             <R01>0</R01>
@@ -410,7 +434,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>47.45546</X>
-          <Y>-16379.4375</Y>
+          <Y>-16331.4375</Y>
           <Z>42.500088</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -588,7 +612,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>46.02513</X>
-          <Y>-16379.4375</Y>
+          <Y>-16331.4375</Y>
           <Z>42.500084</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -760,7 +784,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>46.662678</X>
-          <Y>-16380.202</Y>
+          <Y>-16332.202</Y>
           <Z>42.500088</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -903,7 +927,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>48.198936</X>
-          <Y>-16379.4375</Y>
+          <Y>-16331.4375</Y>
           <Z>42.500088</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -1075,7 +1099,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>47.486702</X>
-          <Y>-16379.4375</Y>
+          <Y>-16331.4375</Y>
           <Z>42.500088</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -1247,7 +1271,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>46.95753</X>
-          <Y>-16379.417</Y>
+          <Y>-16331.417</Y>
           <Z>42.500076</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -1499,7 +1523,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>47</X>
-          <Y>-16379.417</Y>
+          <Y>-16331.417</Y>
           <Z>42.50011</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -1630,7 +1654,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>45.93287</X>
-          <Y>-16379.4375</Y>
+          <Y>-16331.4375</Y>
           <Z>42.500084</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -1802,7 +1826,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>46.231136</X>
-          <Y>-16378.938</Y>
+          <Y>-16330.938</Y>
           <Z>42.500084</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -1974,7 +1998,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>48.918983</X>
-          <Y>-16379.4375</Y>
+          <Y>-16331.4375</Y>
           <Z>42.500088</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -2146,7 +2170,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>46.958996</X>
-          <Y>-16379.4375</Y>
+          <Y>-16331.4375</Y>
           <Z>42.500084</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -2318,7 +2342,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>46.47522</X>
-          <Y>-16379.435</Y>
+          <Y>-16331.435</Y>
           <Z>42.4947</Z>
           <R00>0</R00>
           <R01>-1</R01>
@@ -2519,7 +2543,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>45.92701</X>
-          <Y>-16380.28</Y>
+          <Y>-16332.28</Y>
           <Z>42.500084</Z>
           <R00>0</R00>
           <R01>-1</R01>

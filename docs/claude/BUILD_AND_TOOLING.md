@@ -6,25 +6,29 @@ Headless checks, Studio tests, running compiled game code from the console, and 
 
 ## Checks that run without Studio
 
-`npm run check` runs seven checks: `assetcheck`, `updatelogs`, `testsave` and `unit` under Lune, then
-`tripwires`, `utility-index` and `comment-history` under Node. `npm run publish` runs it first, then `placecheck`,
-so any failure blocks a publish.
+`npm run check` runs eight checks: `assetcheck`, `updatelogs`, `testsave` and `unit` under Lune, then
+`tripwires`, `utility-index`, `comment-history` and `text-length` under Node. `npm run publish` (`scripts/publish.js`) refuses
+cheapest first, so the usual mistake surfaces in a second: an unknown option, no `PUBLISH_KEY`, no `place.rbxl`, or a
+place older than `out/` (not saved in Studio since the code changed), then `placecheck` (~1s), then `npm run check`
+(~10s), then the upload. Any failure blocks the publish.
 
 ### `placecheck` — what a publish would upload
 
 `npm run publish` uploads `place.rbxl` exactly as it is on disk, which is whatever Studio last saved, not a build of
-the repo. `scripts/publish.js` only refuses a place older than `out/`. `tests/placecheck.luau` (`npm run checkplace`)
+the repo. The script's own guard only refuses a place older than `out/`. `tests/placecheck.luau` (`npm run checkplace`)
 opens the place and refuses it when:
 
 - **a script differs from `out/`, or a compiled script is missing.** With Rojo disconnected, the place holds only
   what was synced by hand, so a feature switched off in the repo can still be switched on in the place.
 - **a test hook is left in it:** any instance whose name starts with `zz`, or `TEST ONLY` in a script's source.
+- **a Workspace property the game depends on was changed.** `tests/_workspace.luau` lists them; the unit tests hold
+  `game/Services/Workspace.rbxmx` to the same list. Several, such as `UseFixedSimulation`, cannot be read by a script.
 
 It only warns when `ServerScriptService.studioconfig` is a script. Rojo syncs `.studioconfig.json` into the edit
 place, so a Studio save carries it, write token included, into `place.rbxl`. That is accepted: `ServerScriptService`
 never replicates to clients, and `ExternalDatabase` reads the token only when `RunService.IsStudio()`.
 
-When it fails on drift, sync or re-assemble rather than editing the place by hand.
+When it fails on drift, save the place in Studio with Rojo connected; do not edit the place by hand.
 
 ### `testsave` — the save-compatibility gate
 
@@ -73,9 +77,10 @@ The `luau semantics` section pins the language facts the tripwires rest on: `0` 
 
 ### `tripwires` — Luau tripwires the compiler accepts
 
-`scripts/tripwires.js`, run alone with `npm run checktripwires`. Four tripwires from `CLAUDE.md` pass tsc, ESLint
-and rbxtsc without a diagnostic and go wrong only at runtime. This finds them with the TypeScript compiler API over
-the program `tsconfig.json` builds, scanning `src/` except `src/engine/transformer`, `*.d.ts` and `*.generated.ts`.
+`scripts/tripwires.js`, run alone with `npm run checktripwires`. Five tripwires from `CLAUDE.md` pass tsc, ESLint
+and rbxtsc without a diagnostic and go wrong only at runtime, and a sixth rule keeps superseded engine API out of new
+work. This finds them with the TypeScript compiler API over the program `tsconfig.json` builds, scanning `src/` except
+`src/engine/transformer`, `*.d.ts` and `*.generated.ts`.
 
 | Rule | Flags |
 |---|---|
@@ -83,6 +88,8 @@ the program `tsconfig.json` builds, scanning `src/` except `src/engine/transform
 | `luatuple-comparison` | an operand of `===`, `!==`, `==` or `!=` whose type is a `LuaTuple`. At runtime that value is a table, so the comparison is constant. |
 | `luatuple-or-undefined-return` | a function whose declared or inferred return type is a union of a `LuaTuple` with `undefined` or `void`. A caller that assigns the result gets a table even when `undefined` was returned, so its `undefined` check is dead. Not flagged: a function typed as `IterableFunction` — it ends a generic `for` by returning nil, and `for ... in` never packs what it returns. |
 | `as-hides-missing-key` | `{ … } as T` where `T` has a required key the literal does not declare; `satisfies` reports it. Not flagged: `as const`/`unknown`/`any`/`never`, targets that mention a type parameter, literals with a computed key TypeScript cannot name or a spread of unknown shape, keys whose type admits `undefined` (a missing key and a `nil` one read the same), methods, and `unique symbol` brands. |
+| `array-macro-index` | a callback to one of `Arrays.propmacro`'s own array macros (`count`, `all`, `any`, `flatmap`, `flatmapToSet`, `flatmapToMap`, `mapToSet`, `mapToMap`, `filterToSet`, `filterToMap`, `groupBy`) that names its second parameter. Those macros pass Lua's 1-based `ipairs` index; the TypeScript signature reads as 0-based. Matched by the resolved signature's declaration (on `ReadonlyArray` in that file), so a built-in `map`/`filter`/`find`/`forEach` (0-based, `_k - 1`) and a Map or Set receiver never match. Not flagged: a second parameter named with a leading `_`. |
+| `superseded-api` | a member the Creator Docs mark superseded, used on the type that declares it: `FilterType`, `FilterDescendantsInstances` and `AddToFilter` on `RaycastParams` and `OverlapParams` (use `ExcludeInstances` / `IncludeInstances`). Matched by the receiver's type, so a member of the same name on anything else never matches. The list is the `superseded` table in the script; add to it when the docs supersede another member. |
 
 The reserved-name table (`@roblox-ts/luau-ast`'s `globals`) and the LuaTuple test (the `_nominal_LuaTuple`
 symbol, as `MacroManager` resolves it) are loaded from the installed compiler, not copied.
@@ -111,6 +118,17 @@ order/gate/check/…", and "used to" when it is not "is used to …". The story 
 comment should state the rule as it stands. Only comments are read, and "no longer", "fixed" and a bare "old" are
 left alone because they mostly describe current behaviour. Commented-out code and notes are not its concern. The
 patterns run against in-script fixtures before `src/` is scanned, and the run exits 2 if one stops matching.
+
+### `text-length` — player-facing texts stay under 75 characters
+
+`scripts/text-length.js`, alone with `npm run checktext`. Fails on a text of 75 characters or more in an update log
+line (the commented-out, held-back entry too), a `description`, `tooltip` or `displayName` property, or a
+`setDescription()` / `setTooltipText()` call. Rich text tags are not counted, and a template's `${…}` counts as
+nothing. Help pages (`addBody`) and tutorial steps are paragraphs and are not checked.
+
+`tests/text-length.json` lists the texts that were already too long when the limit was set. A listed text passes until
+it is edited, and then has to fit. `node ./scripts/text-length.js --prune` drops listed texts no longer in `src/`;
+do not add to the list to turn a red check green.
 
 ### Scanner cache
 
@@ -268,9 +286,9 @@ line of that terminal, timestamped, into `.dev.log` at the repo root (truncated 
 
 | Command | What it does |
 |---|---|
-| `node .claude/skills/verify/scripts/wait-for-out.js` | Waits until every source has a fresher `.luau` twin; on timeout lists the stale files and prints the watcher's last compile cycle |
+| `node .claude/skills/verify/scripts/wait-for-out.js` | Waits until every source has a fresher `.luau` twin, or a watcher cycle that started after the newest edit has closed (an edit that emits nothing new leaves its twin alone); fails at once on a cycle with errors, and on timeout lists the stale files and prints the watcher's last compile cycle |
 | `node .claude/skills/verify/scripts/dev-errors.js` | Prints the last compile cycle from `.dev.log` (`--all` for rojo and asset output) |
-| `node .claude/skills/verify/scripts/compile-check.js` | Runs the real `rbxtsc` compile into a per-process scratch directory with a throwaway Rojo project, then deletes both; safe with the watcher up |
+| `node .claude/skills/verify/scripts/compile-check.js` | Reports the watcher's last cycle when it started after the newest edit and closed; otherwise, or with `--full`, runs the real `rbxtsc` compile into a per-process scratch directory with a throwaway Rojo project, then deletes both; safe with the watcher up |
 | `node .claude/skills/verify/scripts/probe.js -e '…'` | Runs a Luau snippet against `out/` with `load("shared/…")` |
 | `npm test` | Waits for the watcher's compile in flight (or builds once with no watcher), then runs `npm run check` |
 
@@ -290,6 +308,16 @@ Three ways the watcher goes quiet without saying so in any file:
 (`scripts/studio-mcp-setting.js`), and `.mcp.json` registers that server with Claude Code, alongside
 `scripts/studio-mcp.js`.
 
+## Patches to the compiler
+
+`patches/roblox-ts+3.0.0.patch`, applied by `patch-package` on `postinstall`, fixes roblox-ts's numeric-for
+optimisation (`transformForStatement.js`). It took the loop's end from the right side of the condition without
+checking that the left side is the loop variable, so `for (let i = 0; i + 1 < arr.size(); i++)` compiled to
+`for i = 0, #arr - 1` — one pass too many, with `arr[i + 1]` nil on it. Such loops now fall back to the general
+`while` loop; `i < n`-shaped loops are optimised as before. The `-=` step had the same missing check. The bug is in
+upstream roblox-ts too, and the fork's file matched npm's 3.0.0, which is why the patch carries only these lines.
+A running watcher keeps the compiler it started with: restart `npm run dev` after the patch is (re)applied.
+
 ## Rojo / Project Structure
 
 `default.project.json` maps `out/` subdirectories to Roblox services. All `$path` entries point to `out/`, not `src/`. File type mappings:
@@ -302,3 +330,16 @@ Three ways the watcher goes quiet without saying so in any file:
 | `init.lua` in a folder | folder becomes `ModuleScript` |
 
 `lune run assemble` must be run once to generate `place.rbxl` before opening Studio. During development, `npm run dev` keeps the TypeScript compiler and Rojo server running together.
+
+**`game/` flows from Studio, not into it.** The asset watcher (`scripts/lunewatch.js`) watches `place.rbxl`, and each
+Studio save runs `lune run savechanges`, which writes Studio's instances out to `game/*.rbxmx`. A hand edit to an
+`.rbxmx` is overwritten by the next save unless the same change is also made in the open Studio, and the open Studio
+never sees it until the place is re-assembled. Rojo syncs `out/`, `include/`, the `@rbxts` packages and
+`.studioconfig.json`, never `game/`.
+
+**An `.rbxmx` must be in Lune's canonical form**: `assetcheck` requires each file to round-trip through
+`roblox.serializeModel` byte for byte, and Lune numbers referents in tree order. Make structural edits with Lune
+(deserialize, change, serialize), not by pasting XML; check with `npm run checkassets`.
+
+**`npm run checkplace` compares `place.rbxl` on disk with `out/`.** Rojo keeps the open Studio current but not the file,
+so it fails on every script changed since the last save: save the place, then re-run it.

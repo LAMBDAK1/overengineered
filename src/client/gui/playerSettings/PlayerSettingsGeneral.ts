@@ -1,8 +1,12 @@
 import { ConfigControlList } from "client/gui/configControls/ConfigControlsList";
+import { BugReportPopup } from "client/gui/popup/BugReportPopup";
+import { Observables } from "engine/shared/event/Observables";
+import type { HelpController } from "client/controller/HelpController";
 import type {
 	ConfigControlListDefinition,
 	ConfigControlTemplateList,
 } from "client/gui/configControls/ConfigControlsList";
+import type { PopupController } from "client/gui/PopupController";
 import type { PlayModeController } from "client/modes/PlayModeController";
 import type { ObservableValue } from "engine/shared/event/ObservableValue";
 
@@ -36,21 +40,48 @@ export class PlayerSettingsGeneral extends ConfigControlList {
 
 				this.addToggle("Public particles") //
 					.initToObjectPart(value, ["replication", "publicParticles"])
-					.setDescription(
-						"Allow others to see your particles and see particles of others (Particle Block only)",
-					);
+					.setDescription("Share Particle Block particles: others see yours and you see theirs");
 				this.addToggle("Public tracers") //
 					.initToObjectPart(value, ["replication", "publicTracers"])
-					.setDescription("Allow others to see your tracers and see tracers of others (Tracer Block only)");
-				this.addToggle("Public lasers") //
-					.initToObjectPart(value, ["replication", "publicLasers"])
-					.setDescription("Allow others to see your lasers and see lasers of others (Laser pointer only)");
+					.setDescription("Share Tracer Block tracers: others see yours and you see theirs");
+				const lasers = this.event.addObservable(
+					Observables.createObservableSwitchFromObject(value, {
+						Off: { replication: { publicLasers: false } },
+						Simple: { replication: { publicLasers: true, lasers: "Simple" } },
+						Full: { replication: { publicLasers: true, lasers: "Full" } },
+					}),
+				);
+				this.addSwitch("Public lasers", [
+					["Off", { description: "Nobody sees your lasers and you see nobody else's" }],
+					["Simple", { description: "Other players' lasers update about twice a second" }],
+					["Full", { description: "Other players' lasers update as often as they are sent" }],
+				])
+					.initToObservable(lasers)
+					.setDescription("How you see others' Laser pointers; Off also hides yours from them");
+				this.addToggle("Public parachutes") //
+					.initToObjectPart(value, ["replication", "publicParachutes"])
+					.setDescription("Allow others to see your parachutes and see parachutes of others");
+
+				const displays = this.event.addObservable(
+					Observables.createObservableSwitchFromObject(value, {
+						None: { replication: { displays: "None" } },
+						Simple: { replication: { displays: "Simple" } },
+						Medium: { replication: { displays: "Medium" } },
+						Full: { replication: { displays: "Full" } },
+					}),
+				);
+				this.addSwitch("Displays", [
+					["None", { description: "Other players' displays stay blank" }],
+					["Simple", { description: "Custom Displays show one average color" }],
+					["Medium", { description: "Custom Displays at up to 64 by 64 pixels, once a second" }],
+					["Full", { description: "Custom Displays in full, once a second" }],
+				])
+					.initToObservable(displays)
+					.setDescription("How much you see of others' Displays and Custom Displays");
 
 				const pvp = this.addToggle("PvP") //
 					.initToObjectPart(value, ["replication", "pvp"])
-					.setDescription(
-						"Allow combat with other players. Damage between players only happens when both have PvP on",
-					);
+					.setDescription("Fight other players. Damage needs PvP on for both of you");
 				this.$onInjectAuto((playModeController: PlayModeController) =>
 					this.event.subscribeObservable(
 						playModeController.playmode,
@@ -58,6 +89,34 @@ export class PlayerSettingsGeneral extends ConfigControlList {
 						true,
 					),
 				);
+				this.addCategory("Feedback");
+				{
+					let popups: PopupController | undefined;
+					this.$onInjectAuto((popupController: PopupController) => (popups = popupController));
+					this.addButton("Report a Bug", () => {
+						if (popups) popups.showPopup(new BugReportPopup(popups));
+					})
+						.setDescription("Tell the developers what went wrong; they see which server and when")
+						.button.setButtonText("Report");
+				}
+				const account = this.addCategory("Account");
+				{
+					let help: HelpController | undefined;
+					const link = this.addButton("Link account", () => help?.showLinkCode()) //
+						.setDescription("Get a command that links your Roblox account in our Community Server");
+					link.button.setButtonText("Get code");
+					this.$onInjectAuto((helpController: HelpController) => {
+						help = helpController;
+						this.event.subscribeObservable(
+							helpController.atLeast13,
+							(v) => {
+								account.setVisibleAndEnabled(v);
+								link.setVisibleAndEnabled(v);
+							},
+							true,
+						);
+					});
+				}
 				// this.addToggle("Enable projectiles") //
 				// 	.initToObjectPart(value, ["replication", "enableProjectiles"])
 				// 	.setDescription(

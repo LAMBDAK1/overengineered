@@ -80,7 +80,7 @@ const update = ({ block, ratio, display }: UpdateType) => {
 		s.FindFirstChildOfClass("TextLabel")!.Text = out;
 	};
 	const blockScale = BlockManager.manager.scale.get(block)?.mul(ratio) ?? Vector3.one;
-	const part = block.Part;
+	const part = block.FindFirstChild("Part") as typeof block.Part | undefined;
 	if (!part) return;
 	setText(part.Front, blockScale.X, blockScale.Y);
 	setText(part.Back, blockScale.X, blockScale.Y);
@@ -109,16 +109,22 @@ class Logic extends InstanceBlockLogic<typeof definition, SizeBlockModel> {
 		super(definition, block);
 
 		this.on(({ unit, display }) => {
-			const ratio = Logic.unitRatios[unit];
+			const ratio = Logic.unitRatios[unit] ?? Logic.unitRatios.studs;
 			events.update.send({ block: this.instance, ratio, display });
 		});
 	}
 }
 
 const immediate = BlockCreation.immediate(definition, (block: SizeBlockModel, config) => {
-	Instances.waitForChild(block, "Part");
+	// a new block's descendants replicate after the block itself
+	for (const face of ["Front", "Back", "Left", "Right", "Top", "Bottom"]) {
+		Instances.waitForChild(block, "Part", face, "TextLabel");
+	}
+	Instances.waitForChild(block, "Banana");
+	Instances.waitForChild(block, "Pickle");
 	const ratio =
-		Logic.unitRatios[BlockCreation.defaultIfWiredUnset(config?.unit, definition.input.unit.types.enum.config)];
+		Logic.unitRatios[BlockCreation.defaultIfWiredUnset(config?.unit, definition.input.unit.types.enum.config)] ??
+		Logic.unitRatios.studs;
 	const display = BlockCreation.defaultIfWiredUnset(config?.display, definition.input.display.types.enum.config);
 	events.update.send({ block, ratio, display });
 });

@@ -11,7 +11,7 @@
       <token name="LevelOfDetail">0</token>
       <CoordinateFrame name="ModelMeshCFrame">
         <X>0</X>
-        <Y>0</Y>
+        <Y>48</Y>
         <Z>0</Z>
         <R00>1</R00>
         <R01>0</R01>
@@ -37,12 +37,13 @@
       <BinaryString name="SerializedOverrides">
       </BinaryString>
       <SharedString name="SlimHash">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
+      <SharedString name="SlimNormalizationData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
       <int64 name="SourceAssetId">-1</int64>
       <BinaryString name="Tags"></BinaryString>
       <OptionalCoordinateFrame name="WorldPivotData">
         <CFrame>
           <X>116.10445</X>
-          <Y>-16379.633</Y>
+          <Y>-16331.633</Y>
           <Z>174.71045</Z>
           <R00>0</R00>
           <R01>0</R01>
@@ -93,7 +94,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>114.84189</X>
-            <Y>-16379.633</Y>
+            <Y>-16331.633</Y>
             <Z>174.71045</Z>
             <R00>1</R00>
             <R01>0</R01>
@@ -236,7 +237,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>117.367004</X>
-            <Y>-16379.633</Y>
+            <Y>-16331.633</Y>
             <Z>174.71045</Z>
             <R00>-1</R00>
             <R01>0</R01>
@@ -380,7 +381,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>116.11691</X>
-          <Y>-16379.633</Y>
+          <Y>-16331.633</Y>
           <Z>174.71045</Z>
           <R00>0</R00>
           <R01>0</R01>
@@ -551,7 +552,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>116.11691</X>
-          <Y>-16379.633</Y>
+          <Y>-16331.633</Y>
           <Z>174.71092</Z>
           <R00>1</R00>
           <R01>-0.000048935417</R01>
@@ -656,7 +657,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">0</token>
+          <token name="Face">5</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>
@@ -665,7 +666,7 @@
             <null>
             </null>
           </Content>
-          <float name="OffsetStudsU">6</float>
+          <float name="OffsetStudsU">0</float>
           <float name="OffsetStudsV">0</float>
           <token name="ResampleMode">0</token>
           <float name="Rotation">0</float>
@@ -721,7 +722,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">5</token>
+          <token name="Face">3</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>
@@ -730,7 +731,7 @@
             <null>
             </null>
           </Content>
-          <float name="OffsetStudsU">0</float>
+          <float name="OffsetStudsU">2</float>
           <float name="OffsetStudsV">0</float>
           <token name="ResampleMode">0</token>
           <float name="Rotation">0</float>
@@ -851,7 +852,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">3</token>
+          <token name="Face">0</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>
@@ -860,7 +861,7 @@
             <null>
             </null>
           </Content>
-          <float name="OffsetStudsU">2</float>
+          <float name="OffsetStudsU">6</float>
           <float name="OffsetStudsV">0</float>
           <token name="ResampleMode">0</token>
           <float name="Rotation">0</float>

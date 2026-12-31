@@ -37,6 +37,23 @@ class Logic extends BlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page(
+	(article) => {
+		article.addPage("Ticks per second");
+		article.addHeader("A smoothed count");
+		article.addBody(
+			"TPS is how many logic ticks run each second. A logic tick normally happens once every frame, so TPS is usually your frame rate. Logic overclock changes it.",
+		);
+		article.addBody(
+			"TPS is worked out from the time between logic ticks. It is smoothed: each tick, it moves halfway from its last value toward the newest reading.",
+		);
+		article.addBody(
+			"On the first tick TPS has no value. After that it starts from 0, so it takes a few ticks to settle.",
+		);
+	},
+	{ related: ["logicoverclock"] },
+);
+
 export const TpsCounterBlock = {
 	...BlockCreation.defaults,
 	id: "tpscounter",
@@ -45,6 +62,7 @@ export const TpsCounterBlock = {
 	description: "Returns your current Ticks per Second",
 
 	logic: { definition, ctor: Logic },
+	page,
 	modelSource: {
 		model: BlockCreation.Model.fAutoCreated("ConstLogicBlockPrefab", "TPS"),
 		category: () => BlockCreation.Categories.other,

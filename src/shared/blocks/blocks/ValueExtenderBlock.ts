@@ -31,7 +31,7 @@ const definition = {
 		},
 		tickBased: {
 			displayName: "Delaying in ticks",
-			tooltip: "Controls whether the duration is measued in ticks (true) or seconds (false)",
+			tooltip: "Measures the duration in ticks when true, in seconds when false",
 			types: BlockConfigDefinitions.bool,
 			connectorHidden: true,
 		},
@@ -99,11 +99,31 @@ class Logic extends BlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Holding a value");
+	{
+		article.addHeader("Holding a change");
+		article.addBody(
+			"Connect any wire to <b>Value</b>. When its value changes, <b>Result</b> gives the new value for <b>Duration</b>, then has no value (AVAILABLELATER) until the next change.",
+		);
+		article.addBody("While <b>Result</b> holds a value, the block skips any new changes.");
+		article.addBody("The first value <b>Value</b> gets also counts as a change.");
+	}
+	article.addPage("Ticks or seconds");
+	{
+		article.addHeader("Delaying in ticks");
+		article.addBody(
+			"Duration is in seconds. Turn on Delaying in ticks to count logic ticks instead. A logic tick happens once every frame.",
+		);
+	}
+});
+
 export const ValueExtenderBlock = {
 	...BlockCreation.defaults,
 	id: "valueextender",
 	displayName: "Value Extender",
-	description: "Sustains values for configured duration when input changes, then returns availater",
+	description: "Holds a changed value for the duration, then returns AVAILABLELATER",
+	page,
 	search: {
 		partialAliases: ["sustain"],
 	},

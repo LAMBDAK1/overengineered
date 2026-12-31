@@ -58,11 +58,19 @@ const update = ({ block, color, data }: UpdateData) => {
 	block.Part.SurfaceGui.TextLabel.TextColor3 = color;
 };
 
+/** How far away a screen lying on the block's top is drawn, in studs, growing with its area */
+export const screenRange = (block: BlockModel): number => {
+	const scale = BlockManager.manager.scale.get(block) ?? Vector3.one;
+	return Logic.defaultMaxDistance * math.max(scale.X * scale.Z, 1);
+};
+
 const rescale = ({ block }: RescaleData) => {
+	if (!block.FindFirstChild("Part")) return;
+
 	const blockScale = BlockManager.manager.scale.get(block) ?? Vector3.one;
 	const xz = blockScale.X * blockScale.Z;
 	block.Part.SurfaceGui.PixelsPerStud = Logic.defaultPixelDensity / math.sqrt(xz);
-	block.Part.SurfaceGui.MaxDistance = math.max(Logic.defaultMaxDistance * xz, Logic.defaultMaxDistance);
+	block.Part.SurfaceGui.MaxDistance = screenRange(block);
 };
 
 const events = {
@@ -73,7 +81,8 @@ events.update.sendBackToOwner = true;
 
 export const dataToString = (data: t.Infer<typeof updateEventType.props.data>): string => {
 	if (typeIs(data, "string")) {
-		return data;
+		if (data.size() <= Logic.maxTextLength) return data;
+		return data.sub(1, Strings.utf8SafeEnd(data, Logic.maxTextLength));
 	}
 	if (typeIs(data, "Vector3")) {
 		return `${dataToString(data.X)}x\n${dataToString(data.Y)}y\n${dataToString(data.Z)}z`;
@@ -95,14 +104,20 @@ export const dataToString = (data: t.Infer<typeof updateEventType.props.data>): 
 };
 
 export type { Logic as ScreenBlockLogic };
+export type ScreenBlockModel = ScreenBlock;
 class Logic extends InstanceBlockLogic<typeof definition, ScreenBlock> {
 	static readonly dataToString = dataToString;
 	static readonly defaultPixelDensity = 80;
 	static readonly defaultMaxDistance = 100;
+	/** A TextLabel's Text must stay under 200000 characters, and the whole text is sent to every player */
+	static readonly maxTextLength = 20_000;
 	constructor(block: InstanceBlockLogicArgs) {
 		super(definition, block);
 
 		this.on(({ data, textColor }) => {
+			if (typeIs(data, "string") && data.size() > Logic.maxTextLength) {
+				data = data.sub(1, Logic.maxTextLength);
+			}
 			events.update.sendOrBurn({ block: this.instance, color: textColor, data }, this);
 		});
 
@@ -126,11 +141,30 @@ const immediate = BlockCreation.immediate(definition, (block: ScreenBlock, confi
 	});
 });
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Screen");
+	article.addHeader("Showing a value to everyone");
+	article.addBody(
+		"Data is shown as text in Text Color, and every player sees it. It updates when Data or Text Color changes.",
+	);
+	article.addBody("Text goes through Roblox's text filter before it is shown.");
+	article.addBody("Only the first 20000 characters of a long text are shown.");
+
+	article.addPage("How values look");
+	article.addHeader("Each type of value");
+	article.addBody(
+		"A vector shows X, Y and Z on three lines. A color shows R, G and B, each from 0 to 1. A sound shows its id and its number of effects.",
+	);
+	article.addBody("A number with more than three digits after the point is cut to three and ends with two dots.");
+});
+
 export const ScreenBlock = {
 	...BlockCreation.defaults,
 	id: "screen",
+	lagWeight: 1,
 	displayName: "Screen",
 	description: "Display all your data for everyone to see!",
+	page,
 
 	logic: { definition, ctor: Logic, events, immediate },
 	search: { partialAliases: ["display"] },

@@ -11,7 +11,7 @@
       <token name="LevelOfDetail">0</token>
       <CoordinateFrame name="ModelMeshCFrame">
         <X>-0.0011901855</X>
-        <Y>-614.527</Y>
+        <Y>-566.527</Y>
         <Z>-2.9992208</Z>
         <R00>1</R00>
         <R01>0</R01>
@@ -37,6 +37,7 @@
       <BinaryString name="SerializedOverrides">
       </BinaryString>
       <SharedString name="SlimHash">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
+      <SharedString name="SlimNormalizationData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
       <int64 name="SourceAssetId">-1</int64>
       <BinaryString name="Tags"></BinaryString>
       <OptionalCoordinateFrame name="WorldPivotData">
@@ -78,7 +79,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>122.49988</X>
-            <Y>-16382.15</Y>
+            <Y>-16334.15</Y>
             <Z>86.1</Z>
             <R00>-1</R00>
             <R01>0</R01>
@@ -179,7 +180,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>123.49994</X>
-            <Y>-16382.48</Y>
+            <Y>-16334.48</Y>
             <Z>86.1</Z>
             <R00>0</R00>
             <R01>1</R01>
@@ -280,7 +281,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>124.49988</X>
-            <Y>-16382.15</Y>
+            <Y>-16334.15</Y>
             <Z>86.1</Z>
             <R00>-1</R00>
             <R01>0</R01>
@@ -381,7 +382,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>123.49988</X>
-            <Y>-16382.15</Y>
+            <Y>-16334.15</Y>
             <Z>87.1</Z>
             <R00>0</R00>
             <R01>0</R01>
@@ -482,7 +483,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>123.49988</X>
-            <Y>-16382.15</Y>
+            <Y>-16334.15</Y>
             <Z>85.1</Z>
             <R00>0</R00>
             <R01>0</R01>
@@ -584,7 +585,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>123.5</X>
-          <Y>-16382</Y>
+          <Y>-16334</Y>
           <Z>86.1</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -715,7 +716,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>123.5</X>
-          <Y>-16381.702</Y>
+          <Y>-16333.702</Y>
           <Z>86.099976</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -1023,7 +1024,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>123.500015</X>
-          <Y>-16382.253</Y>
+          <Y>-16334.253</Y>
           <Z>86.1</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -1149,24 +1150,7 @@
           <Z>0</Z>
         </Vector3>
       </Properties>
-      <Item class="ClickDetector" referent="14">
-        <Properties>
-          <string name="Name">ClickDetector</string>
-          <BinaryString name="AttributesSerialize"></BinaryString>
-          <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
-          <Content name="CursorIconContent">
-            <null>
-            </null>
-          </Content>
-          <float name="MaxActivationDistance">0</float>
-          <bool name="DefinesCapabilities">false</bool>
-          <BinaryString name="SerializedOverrides">
-          </BinaryString>
-          <int64 name="SourceAssetId">-1</int64>
-          <BinaryString name="Tags"></BinaryString>
-        </Properties>
-      </Item>
-      <Item class="Attachment" referent="15">
+      <Item class="Attachment" referent="14">
         <Properties>
           <string name="Name">PressedPosition</string>
           <BinaryString name="AttributesSerialize"></BinaryString>
@@ -1193,7 +1177,7 @@
           <bool name="Visible">false</bool>
         </Properties>
       </Item>
-      <Item class="Attachment" referent="16">
+      <Item class="Attachment" referent="15">
         <Properties>
           <string name="Name">DepressedPosition</string>
           <BinaryString name="AttributesSerialize"></BinaryString>
@@ -1220,12 +1204,12 @@
           <bool name="Visible">false</bool>
         </Properties>
       </Item>
-      <Item class="AlignPosition" referent="17">
+      <Item class="AlignPosition" referent="16">
         <Properties>
           <string name="Name">AlignPosition</string>
           <bool name="ApplyAtCenterOfMass">false</bool>
           <Ref name="Attachment0">11</Ref>
-          <Ref name="Attachment1">16</Ref>
+          <Ref name="Attachment1">15</Ref>
           <BinaryString name="AttributesSerialize"></BinaryString>
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
           <int name="Color">194</int>
@@ -1256,12 +1240,12 @@
           <bool name="Visible">false</bool>
         </Properties>
       </Item>
-      <Item class="AlignOrientation" referent="18">
+      <Item class="AlignOrientation" referent="17">
         <Properties>
           <string name="Name">AlignOrientation</string>
           <token name="AlignType">5</token>
           <Ref name="Attachment0">11</Ref>
-          <Ref name="Attachment1">15</Ref>
+          <Ref name="Attachment1">14</Ref>
           <BinaryString name="AttributesSerialize"></BinaryString>
           <CoordinateFrame name="CFrame">
             <X>0</X>
@@ -1296,7 +1280,7 @@
         </Properties>
       </Item>
     </Item>
-    <Item class="UnionOperation" referent="19">
+    <Item class="UnionOperation" referent="18">
       <Properties>
         <string name="Name">ColoredLine</string>
         <SharedString name="AeroMeshData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
@@ -1313,7 +1297,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>123.5</X>
-          <Y>-16381.927</Y>
+          <Y>-16333.927</Y>
           <Z>86.099976</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -1439,7 +1423,7 @@
           <Z>0</Z>
         </Vector3>
       </Properties>
-      <Item class="WeldConstraint" referent="20">
+      <Item class="WeldConstraint" referent="19">
         <Properties>
           <string name="Name">WeldConstraint</string>
           <BinaryString name="AttributesSerialize"></BinaryString>
@@ -1458,7 +1442,7 @@
             <R22>1</R22>
           </CoordinateFrame>
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
-          <Ref name="Part0Internal">19</Ref>
+          <Ref name="Part0Internal">18</Ref>
           <Ref name="Part1Internal">9</Ref>
           <bool name="DefinesCapabilities">false</bool>
           <BinaryString name="SerializedOverrides">
@@ -1469,7 +1453,7 @@
         </Properties>
       </Item>
     </Item>
-    <Item class="UnionOperation" referent="21">
+    <Item class="UnionOperation" referent="20">
       <Properties>
         <string name="Name">LED</string>
         <SharedString name="AeroMeshData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
@@ -1486,7 +1470,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>123.500015</X>
-          <Y>-16381.978</Y>
+          <Y>-16333.978</Y>
           <Z>86.09999</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -1612,7 +1596,7 @@
           <Z>0</Z>
         </Vector3>
       </Properties>
-      <Item class="WeldConstraint" referent="22">
+      <Item class="WeldConstraint" referent="21">
         <Properties>
           <string name="Name">WeldConstraint</string>
           <BinaryString name="AttributesSerialize"></BinaryString>
@@ -1631,7 +1615,7 @@
             <R22>1</R22>
           </CoordinateFrame>
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
-          <Ref name="Part0Internal">21</Ref>
+          <Ref name="Part0Internal">20</Ref>
           <Ref name="Part1Internal">9</Ref>
           <bool name="DefinesCapabilities">false</bool>
           <BinaryString name="SerializedOverrides">

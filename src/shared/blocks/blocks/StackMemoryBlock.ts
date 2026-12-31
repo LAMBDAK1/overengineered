@@ -107,11 +107,43 @@ class Logic extends BlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Push and Pop");
+	{
+		article.addHeader("Last in, first out");
+		article.addBody(
+			"When <b>Push</b> turns on, <b>Input</b> is added to the top. While <b>Push</b> stays on, every change to <b>Input</b> adds it again.",
+		);
+		article.addBody(
+			"When <b>Pop</b> turns on, the top value is taken off and shown on <b>Output</b>. Turn <b>Pop</b> off and on again to take the next one.",
+		);
+		article.addBody("<b>Output</b> keeps the last popped value until the next <b>Pop</b> or <b>Clear</b>.");
+	}
+	article.addPage("Limits");
+	{
+		article.addHeader("Size, Clear and burning");
+		article.addBody(
+			`<b>Size</b> is the number of values held. The stack holds at most ${size} values. Pushing more burns the block.`,
+		);
+		article.addBody("Popping when the stack is empty also burns the block.");
+		article.addBody(
+			"When <b>Clear</b> turns on, everything is erased and <b>Output</b> has no value (AVAILABLELATER). In one logic tick, <b>Pop</b> happens first, then <b>Push</b>, then <b>Clear</b>.",
+		);
+	}
+	article.addPage("Entering ride mode");
+	{
+		article.addHeader("Starting empty");
+		article.addBody("Each time you enter ride mode, the stack is empty and <b>Output</b> has no value.");
+		article.addBody("<b>Input</b> needs a wire or a configured value, or <b>Push</b> adds nothing.");
+	}
+});
+
 export const StackMemoryBlock = {
 	...BlockCreation.defaults,
 	id: "stackmemory",
 	displayName: "Stack",
-	description: `Storage for your stacked data. Allows to store up to ${size + 1} values`,
+	description: `Storage for your stacked data. Allows to store up to ${size} values`,
+	page,
 
 	logic: { definition, ctor: Logic },
 } as const satisfies BlockBuilder;

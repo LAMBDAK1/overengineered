@@ -1,4 +1,5 @@
 import { Control } from "engine/client/gui/Control";
+import { Interface } from "engine/client/gui/Interface";
 import { Transforms } from "engine/shared/component/Transforms";
 import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { Signal } from "engine/shared/event/Signal";
@@ -26,6 +27,8 @@ class _ToggleControl<AllowNull extends boolean> extends Control<ToggleControlDef
 
 		gui.Circle.AutoButtonColor = false;
 		this.event.subscribe(gui.MouseButton1Click, clicked);
+		// the circle is a button over half the toggle, so it takes the clicks there
+		this.event.subscribe(gui.Circle.MouseButton1Click, clicked);
 
 		const colorTrue = new ObservableValue(Colors.accent);
 		const colorFalse = new ObservableValue(Colors.accentDark);
@@ -56,3 +59,32 @@ export class ToggleControl extends _ToggleControl<false> {}
 
 /** Control that represents a boolean, with support of undefined state */
 export class ToggleControlNullable extends _ToggleControl<true> {}
+
+/** A titled switch for a tool's top bar, cloned from the tools' shared template and kept in step with `value` */
+export function createToolToggle(
+	name: string,
+	value: ObservableValue<boolean>,
+): { readonly control: Control; readonly toggle: ToggleControl } {
+	const template = Interface.getInterface<{
+		Tools: {
+			Shared: {
+				Bottom: {
+					Toggle: GuiObject & {
+						readonly Data: { readonly TitleLabel: TextLabel };
+						readonly Toggle: ToggleControlDefinition;
+					};
+				};
+			};
+		};
+	}>().Tools.Shared.Bottom.Toggle;
+
+	const gui = template.Clone();
+	gui.Data.TitleLabel.Text = name.upper();
+	gui.Visible = true;
+
+	const control = new Control(gui);
+	const toggle = control.parent(new ToggleControl(gui.Toggle));
+	value.connect(toggle.value);
+
+	return { control, toggle };
+}

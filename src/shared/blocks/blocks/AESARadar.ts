@@ -1,6 +1,8 @@
 import { Players, RunService, Workspace } from "@rbxts/services";
 import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockCreation } from "shared/blocks/BlockCreation";
+import { dataToString } from "shared/blocks/blocks/ScreenBlock";
+import { Motion } from "shared/blocks/PonderHelpers";
 import { SharedPlots } from "shared/building/SharedPlots";
 import type {
 	BlockLogicFullBothDefinitions,
@@ -9,6 +11,7 @@ import type {
 	InstanceBlockLogicArgs,
 } from "shared/blockLogic/BlockLogic";
 import type { BlockBuilder } from "shared/blocks/Block";
+import type { ScreenBlockModel } from "shared/blocks/blocks/ScreenBlock";
 
 const profiling = RunService.IsStudio();
 
@@ -27,8 +30,7 @@ const minConeSteps = 3;
 const maxFidelity = 8; // Fidelity is the minimum detection step count, capped here
 const lostSightGraceTicks = 1; // a lost target keeps reporting its last position this many ticks
 
-const coneAxis = Vector3.zAxis; // default boresight for input
-const inputToBlockRotation = CFrame.Angles(math.rad(-90), 0, 0);
+const coneAxis = Vector3.yAxis; // default boresight, out of the radar's face
 const coneCos = math.cos(math.rad(60)); // ~120° full cone
 const coneSin = math.sin(math.rad(60));
 // a boresight pointing exactly backwards has no unique rotation axis; any 180° turn off the default works
@@ -200,7 +202,6 @@ class Logic extends InstanceBlockLogic<typeof definition, AESARadarModel> {
 
 		// plot blocks only — terrain and map are not detectable
 		const params = new RaycastParams();
-		params.FilterType = Enum.RaycastFilterType.Include;
 		const ownBlocksFolder = this.instance.Parent;
 		const otherPlotBlocks: Instance[] = [];
 		for (const plot of SharedPlots.instance.plots) {
@@ -209,6 +210,11 @@ class Logic extends InstanceBlockLogic<typeof definition, AESARadarModel> {
 				otherPlotBlocks.push(blocks);
 			}
 		}
+		const spawnVehicle = Workspace.FindFirstChild("Obstacles")
+			?.FindFirstChild("Spawn")
+			?.FindFirstChild("VehiclePlot")
+			?.FindFirstChild("Blocks");
+		if (spawnVehicle) otherPlotBlocks.push(spawnVehicle);
 
 		const watchCharacter = (player: Player) => {
 			this.event.subscribe(player.CharacterAdded, () => (filterDirty = true));
@@ -244,7 +250,7 @@ class Logic extends InstanceBlockLogic<typeof definition, AESARadarModel> {
 						filter.push(character);
 					}
 				}
-				params.FilterDescendantsInstances = filter;
+				params.IncludeInstances = filter;
 			}
 
 			const maxDistance = maxDistanceCache.tryGet() ?? 0;
@@ -263,7 +269,6 @@ class Logic extends InstanceBlockLogic<typeof definition, AESARadarModel> {
 						? boresightFlip
 						: CFrame.fromAxisAngle(coneAxis.Cross(scanAxis).Unit, math.acos(alignDot));
 			const pivot = this.instance.GetPivot();
-			const inputFrame = pivot.mul(inputToBlockRotation);
 			const origin = body.Position;
 
 			for (const index of ioNumbers) {
@@ -294,7 +299,7 @@ class Logic extends InstanceBlockLogic<typeof definition, AESARadarModel> {
 							? scanAxis.mul(coneCos).add(perp.mul(coneSin / perpMagnitude))
 							: coneEdgeFallback(scanAxis);
 				}
-				const direction = inputFrame.VectorToWorldSpace(localDir);
+				const direction = pivot.VectorToWorldSpace(localDir);
 
 				const startPos = origin.add(direction.mul(minDistance));
 				const windowSize = maxDistance - minDistance;
@@ -343,7 +348,8 @@ class Logic extends InstanceBlockLogic<typeof definition, AESARadarModel> {
 				}
 
 				if (target) {
-					const targetPosition = target.GetPivot().Position;
+					// not its pivot: some mesh parts have one far outside themselves (this radar's own Body: 44.7 studs)
+					const targetPosition = target.Position;
 					offOutputs[lineIndex].set(
 						"vector3",
 						relative ? pivot.PointToObjectSpace(targetPosition) : targetPosition.sub(pivot.Position),
@@ -398,12 +404,164 @@ class Logic extends InstanceBlockLogic<typeof definition, AESARadarModel> {
 	}
 }
 
+const ponder = BlockCreation.ponder((p) => {
+	const magicRotation = CFrame.Angles(0, -math.pi / 2, 0);
+	let target: BasePart | undefined;
+	let offset = Vector3.zero;
+
+	p.setTitle("AESA Radar", "A one-beam tracker")
+		.step(6, (s) => {
+			target = undefined;
+			offset = Vector3.zero;
+			// standing on its side, turned so its boresight (the model's up) points along +X
+			s.placeBlock("aesa", "aesaradar", new CFrame(-1, 0, -4).mul(CFrame.Angles(0, 0, -math.pi / 2)), {
+				visibility: { type: "bool", config: true },
+				relativePositioning: { type: "bool", config: true },
+				fidelity: { type: "number", config: 8 },
+				dir1: { type: "vector3", config: new Vector3(0, 1, 0) },
+			}).highlightBlock("aesa", "Direction 1 aims the beam, Offset 1 reports what it hits");
+
+			const radar = s.model<AESARadarModel>("aesa");
+			const beam = radar.Body.Beam1;
+			const baseRadius = math.min(radar.RadarView.Size.Y, radar.RadarView.Size.Z) / 2;
+			const idleReach = 10;
+
+			let tracking = false;
+			beam.Enabled = true;
+
+			s.sceneLoop(() => {
+				// read live, so the beam follows the model while it drops into place
+				const origin = radar.Body.Position;
+				const boresight = radar.GetPivot().UpVector;
+				const toTarget = target?.Position.sub(origin);
+				if (target && toTarget && !tracking) {
+					// the idle beam runs along the boresight, so it touches the target once its offset from that line fits in it
+					const offAxis = toTarget.sub(boresight.mul(toTarget.Dot(boresight))).Magnitude;
+					tracking = offAxis < baseRadius + target.Size.X / 2;
+				}
+
+				// relativePositioning is on, so the logic reports the target's pivot in the radar's pivot frame
+				offset =
+					tracking && target ? s.at("aesa").PointToObjectSpace(target.GetPivot().Position) : Vector3.zero;
+
+				const direction = tracking && toTarget ? toTarget.Unit : boresight;
+				const reach = tracking && toTarget && target ? toTarget.Magnitude - target.Size.Y / 2 : idleReach;
+				beam.Attachment0!.WorldPosition = origin;
+				beam.Attachment1!.WorldPosition = origin.add(direction.mul(reach));
+				beam.Width0 = baseRadius * 2;
+				beam.Width1 = (baseRadius + reach * maxConeSpreadTan) * 2;
+			});
+		})
+		.step(12, (s) => {
+			s.placeBlock("notequals", "notequals", new CFrame(1.5, 0, 4).mul(magicRotation), {
+				value2: { type: "vector3", config: Vector3.zero },
+			})
+				.placeBlock("mux", "multiplexer", new CFrame(1.5, 0, 0.5).mul(magicRotation), {
+					falsevalue: { type: "vector3", config: new Vector3(0, 1, 0) },
+				})
+				.placeBlock("screen", "screen", new CFrame(4.5, 0, 0).mul(CFrame.Angles(0, math.pi, 0)))
+				.createMarker("off1", "aesa", "output", "off1")
+				.createMarker("notequalsIn", "notequals", "input", "value1")
+				.createMarker("notequalsOut", "notequals", "output", "result")
+				.createMarker("muxState", "mux", "input", "value")
+				.createMarker("muxTrue", "mux", "input", "truevalue")
+				.createMarker("muxFalse", "mux", "input", "falsevalue", "vector3")
+				.createMarker("muxOut", "mux", "output", "result")
+				.createMarker("dir1", "aesa", "input", "dir1")
+				.createMarker("screenIn", "screen", "input", "data")
+				.connectMarkers("off1", "notequalsIn")
+				.connectMarkers("notequalsOut", "muxState")
+				.connectMarkers("off1", "muxTrue")
+				.connectMarkers("muxOut", "dir1")
+				.connectMarkers("muxOut", "screenIn")
+				.highlightBlock("aesa", "Offset 1 is fed back into Direction 1, so beam 1 follows what it hits");
+
+			// what the multiplexer feeds it: Offset 1 while tracking, otherwise (0, 1, 0)
+			const label = s.model<ScreenBlockModel>("screen").Part.SurfaceGui.TextLabel;
+			s.sceneLoop(() => {
+				label.Text = dataToString(offset === Vector3.zero ? new Vector3(0, 1, 0) : offset);
+			});
+		})
+		.step(20, (s) => {
+			// moved by the loop below from its first frame, so it is placed without an animation
+			s.placeBlock("target", "block", new CFrame(6, 0, -4), {}, false).text(
+				"Closest object to cross the beam, it follows",
+			);
+
+			const model = s.model("target");
+			target = model.PrimaryPart;
+			const radar = s.model<AESARadarModel>("aesa");
+			const boresight = s.at("aesa").UpVector;
+			// a point on the idle beam, 10 studs out, and the level direction across it
+			const center = s.at("aesa", radar.Body).Position.add(boresight.mul(10));
+			const across = boresight.Cross(Vector3.yAxis).Unit;
+			// side to side across the beam, hopping up between crossings and passing through it at its own height; the
+			// swing is narrow enough that the beam following it stays clear of the screen at the end of the row
+			Motion.elapsed(
+				s,
+				(time) => {
+					const angle = time * 0.7;
+					const offset = across
+						.mul(3 * math.cos(angle))
+						.add(Vector3.yAxis.mul(3 * math.abs(math.sin(angle * 2))));
+					model.PivotTo(new CFrame(center.add(offset)));
+				},
+				true,
+			);
+		});
+});
+
+const page = BlockCreation.page((article) => {
+	article.addPage("Aiming the beams");
+	article.addHeader("Direction inputs");
+	article.addBody(
+		"AESA stands for active electronically scanned array: a radar that aims its beams without turning itself.",
+	);
+	article.addBody("The radar sends out 4 beams. Each beam reports the position of the closest object it hits.");
+	article.addBody(
+		"Each Direction input aims one beam. <b>Direction 1</b> gives <b>Offset 1</b>, <b>Direction 2</b> gives <b>Offset 2</b>, and so on.",
+	);
+	article.addBody(
+		"Directions use the radar's own axes: (0, 1, 0) aims straight out of its face. The beam is limited to a 120° cone around that. A direction more than 60° away is held at the edge of the cone.",
+	);
+	article.addBody("A beam with Direction (0, 0, 0) is off.");
+
+	article.addPage("What it finds");
+	article.addHeader("The closest object in the beam");
+	article.addBody(
+		"A beam detects things from the radar out to <b>Max Distance</b>, in studs, up to 15000. Anything closer than <b>Min Distance</b> is filtered out. The beam gets a little wider with distance.",
+	);
+	article.addBody("If <b>Max Distance</b> is not above <b>Min Distance</b>, every beam is off.");
+	article.addBody(
+		"It finds blocks of every build, yours included, and players. The ground and the map are not detected. <b>Ignore Self</b> skips your own blocks and your own character.",
+	);
+	article.addBody(
+		"<b>Cone Fidelity</b>, from 3 to 8, sets the smallest number of pieces each beam is split into. Higher values follow the widening beam more closely.",
+	);
+
+	article.addPage("Offsets");
+	article.addHeader("Where the object is");
+	article.addBody(
+		"Each Offset is the position of the part its beam hit, measured from the radar. It uses world axes, or the radar's own axes with <b>Object-Relative Output</b> on.",
+	);
+	article.addBody(
+		"With <b>Object-Relative Output</b> on, an Offset uses the same axes as the Direction inputs, so wiring an Offset into a Direction aims that beam at what it found.",
+	);
+	article.addBody(
+		"An Offset is (0, 0, 0) while its beam finds nothing. <b>Hold Lost Target</b> keeps a lost object's position for 1 more logic tick.",
+	);
+	article.addBody("<b>Visibility</b> shows the beams, to you only.");
+});
+
 export const AESARadar = {
 	...BlockCreation.defaults,
 	id: "aesaradar",
 	displayName: "AESA Radar",
 	description: "Invisible 3D lasers, without a doubt the most complex block you will use",
+	limit: 8,
 
 	logic: { definition, ctor: Logic },
+	ponder,
+	page,
 	search: { partialAliases: ["search", "pesa"] },
 } as const satisfies BlockBuilder;

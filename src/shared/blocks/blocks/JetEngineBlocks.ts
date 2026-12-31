@@ -3,7 +3,6 @@ import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockCreation } from "shared/blocks/BlockCreation";
 import { WingGeometry } from "shared/blocks/blocks/grouped/WingsBlocks";
 import { BlockManager } from "shared/building/BlockManager";
-import { GameDefinitions } from "shared/data/GameDefinitions";
 import { GameEnvironment } from "shared/data/GameEnvironment";
 import { Physics } from "shared/Physics";
 import { PartUtils } from "shared/utils/PartUtils";
@@ -32,6 +31,8 @@ const WASH_CUTOFF = 0.01;
  * how much of it turns. 0 makes a panel a pure airbrake, 1 a perfect vane.
  */
 const WASH_TURN = 0.3;
+/** The engine sound's volume at full thrust */
+const maxSoundVolume = 0.5;
 
 const definition = {
 	inputOrder: ["thrust", "strength", "deflectable"],
@@ -154,7 +155,7 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 
 	// Math
 	private readonly maxPower;
-	private readonly exhaustSpeed;
+	private readonly exhaustMach;
 
 	// Exhaust wash. Filtered to the machine's own wings, filled once the machine is known.
 	private washParams?: RaycastParams;
@@ -170,9 +171,6 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 
 		let playerData: PlayerDataStorage | undefined;
 		this.$onInjectAuto((data?: PlayerDataStorage) => (playerData = data));
-
-		// const
-		const maxSoundVolume = 0.5;
 
 		// vals
 		const thrust = this.initializeInputCache("thrust");
@@ -204,22 +202,25 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 		this.output.maxpower.set("number", this.maxPower);
 
 		// √ so player scaling does not run away: X1 — M1.5/2.9, X2 — M2.1/4.1, X3 — M2.6/5.0.
-		this.exhaustSpeed = GameDefinitions.SPEED_OF_SOUND * profile.exhaustMach * math.sqrt(scale.X);
+		this.exhaustMach = profile.exhaustMach * math.sqrt(scale.X);
 
-		let playing: Sound = iSound;
+		// the start or shut sound over the idle hum, which keeps playing at the throttle's volume
+		let playing: Sound | undefined;
 		const stopOtherSoundAndPlayNewOne = (sound: Sound) => {
 			if (playing === sound) return;
 
-			this.soundEffect.send(this.instance.PrimaryPart!, {
-				sound: playing,
-				isPlaying: false,
-				volume: playing.Volume,
-			});
+			if (playing) {
+				this.soundEffect.send(this.instance.PrimaryPart!, {
+					sound: playing,
+					isPlaying: false,
+					volume: playing.Volume,
+				});
+			}
 
 			this.soundEffect.send(this.instance.PrimaryPart!, {
 				sound: sound,
 				isPlaying: true,
-				volume: playing.Volume,
+				volume: sound.Volume,
 			});
 
 			playing = sound;
@@ -245,8 +246,7 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 		const thrustAxis = this.vectorForce.Attachment0;
 		let lastForce = -1;
 
-		// Exhaust marks the nozzle exit plane. Only the military model carries one; without it the engine
-		// keeps its undeflected thrust.
+		// Exhaust marks the nozzle exit plane; a model without one keeps its undeflected thrust.
 		const exhaust = this.instance.FindFirstChild("Exhaust") as BasePart | undefined;
 		let washReach = 0;
 		let washRadius = 0;
@@ -346,8 +346,9 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 		};
 
 		const updateForce = (modifier: number) => {
+			const height = Physics.LocalHeight.fromGlobal(this.instance.GetPivot().Y);
 			const density = Physics.GetAirDensityModifierOnHeight(
-				Physics.LocalHeight.fromGlobal(this.instance.GetPivot().Y),
+				height,
 				playerData?.config.get().environment.physics.airDensityMultiplier,
 			);
 
@@ -357,6 +358,7 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 				const axis = world.RightVector;
 				const velocity = body.AssemblyLinearVelocity;
 				const speed = velocity.Magnitude;
+				const exhaustSpeed = this.exhaustMach * Physics.GetSpeedOfSoundOnHeight(height);
 
 				// F = [ṁV]e − [ṁV]0 over static, ṁ = ρAV. Civil / military:
 				// - M0.0 — 1.00 / 1.00
@@ -365,7 +367,7 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 				// - M1.5 — 0.00 / 1.48
 				// - M2.9 — 0.00 / 0.00
 				const forward = math.max(0, axis.Dot(velocity));
-				const reach = math.clamp(forward / this.exhaustSpeed, 0, 1);
+				const reach = math.clamp(forward / exhaustSpeed, 0, 1);
 				const ram = (1 + profile.ramGain * reach) * (1 - reach);
 
 				// Compressor share 1/(1+g·reach) ignores heading; the rammed share does not. 90° floor,
@@ -375,7 +377,7 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 				// - M1.0 — 0.43 / 0.42
 				// - M2.0 — 0.33 / 0.27
 				const alignment = speed > 0 ? math.max(0, axis.Dot(velocity.div(speed))) : 1;
-				const drawn = 1 / (1 + profile.ramGain * math.min(1, speed / this.exhaustSpeed));
+				const drawn = 1 / (1 + profile.ramGain * math.min(1, speed / exhaustSpeed));
 
 				intake = ram * (drawn + (1 - drawn) * alignment);
 
@@ -426,7 +428,8 @@ abstract class Logic extends InstanceBlockLogic<typeof definition, JetModel> {
 		this.onDisable(() => {
 			updateForce(0);
 			updateSound(0, 0, 0);
-			playing.Stop();
+			playing?.Stop();
+			iSound.Stop();
 		});
 	}
 
@@ -488,6 +491,48 @@ class MilitaryJet extends Logic {
 	}
 }
 
+const jetPage = (peak: string, gone: string) =>
+	BlockCreation.page((article) => {
+		article.addPage("Thrust");
+		{
+			article.addHeader("Thrust and Strength");
+			article.addBody(
+				"The engine pushes toward its front, the opposite way from where the exhaust comes out. The push is its full force multiplied by <b>Thrust</b> and by <b>Strength</b>. Both are percentages, from 0 to 100.",
+			);
+			article.addBody(
+				"<b>Force</b> outputs the full force at ground level while standing still. It does not change with <b>Thrust</b>. A heavier material raises it. Scaling the engine wider or taller also raises it, but scaling it longer does not.",
+			);
+		}
+		article.addPage("Speed and height");
+		{
+			article.addHeader("Airspeed");
+			article.addBody(
+				`The engine's push changes with how fast the engine moves forward. The push is strongest at about ${peak}, then falls to 0 at ${gone}. Scaling the engine longer raises both speeds.`,
+			);
+			article.addBody("Moving sideways or backwards takes in less air, so the engine pushes less.");
+			article.addHeader("Height");
+			article.addBody(
+				`The push also follows the air density. Air density falls evenly to 0 at an altitude of ${GameEnvironment.ZeroAirHeight} studs. The air density setting changes it too.`,
+			);
+			article.addBody(
+				"Mach 1 is slower in thin air, down to 87% of its speed on the ground. The engine's best speed and the speed its push ends at drop with it.",
+			);
+		}
+		article.addPage("Deflecting");
+		{
+			article.addHeader("Wings in the exhaust");
+			article.addBody(
+				"With <b>Deflectable</b> on, wing blocks of the same machine within one engine length behind the nozzle reduce the engine's push.",
+			);
+			article.addBody(
+				`About ${WASH_TURN * 100}% of the force is redirected, so angled wings steer the push. Wings that block the exhaust completely stop it.`,
+			);
+		}
+	});
+const civilPage = jetPage("Mach 0.4", "Mach 1.5");
+const militaryPage = jetPage("Mach 1.1", "Mach 2.9");
+
+const heat = { kind: "jet", generation: 0.8 / maxSoundVolume, max: 0.8, glow: ["TurbineShaft"] } as const;
 const search = { partialAliases: ["turbine", "engine", "military", "civil", "engine", "afterburner"] };
 const civilLogic: BlockLogicInfo = { definition, ctor: CivilJet };
 const militaryLogic: BlockLogicInfo = { definition, ctor: MilitaryJet };
@@ -496,7 +541,10 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		limitFamily: "engine",
 		displayName: "Civil Jet Engine",
 		description: "Engines your jet or whatever",
+		page: civilPage,
+		heat,
 		logic: civilLogic,
+		mirror: { behaviour: "offset180" },
 		search,
 	},
 	jetenginemilitaryold: {
@@ -504,6 +552,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		displayName: "Military Jet Engine (Old Model)",
 		description: "Long live military jet engine! ",
 		hidden: true,
+		heat,
 		logic: militaryLogic,
 		search,
 	},
@@ -511,7 +560,10 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		limitFamily: "engine",
 		displayName: "Military Jet Engine",
 		description: "Engines your jet or whatever (military grade)",
+		page: militaryPage,
+		heat,
 		logic: militaryLogic,
+		mirror: { behaviour: "offset180" },
 		search,
 	},
 };

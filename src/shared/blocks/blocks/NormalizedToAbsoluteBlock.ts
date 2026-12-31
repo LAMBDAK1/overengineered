@@ -1,6 +1,11 @@
-import { BlockLogic } from "shared/blockLogic/BlockLogic";
+import { CalculatableBlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockCreation } from "shared/blocks/BlockCreation";
-import type { BlockLogicArgs, BlockLogicFullBothDefinitions } from "shared/blockLogic/BlockLogic";
+import type {
+	AllInputKeysToObject,
+	AllOutputKeysToObject,
+	BlockLogicArgs,
+	BlockLogicFullBothDefinitions,
+} from "shared/blockLogic/BlockLogic";
 import type { BlockBuilder, BlockCategoryPath, BlockModelSource } from "shared/blocks/Block";
 
 const autoModel = (prefab: BlockCreation.Model.PrefabName, text: string, category: BlockCategoryPath) => {
@@ -59,25 +64,49 @@ const definition = {
 	},
 } satisfies BlockLogicFullBothDefinitions;
 
-export type { Logic as PointToScreenSpaceBlockLogic };
-class Logic extends BlockLogic<typeof definition> {
+export type { Logic as NormalizedToAbsoluteBlockLogic };
+class Logic extends CalculatableBlockLogic<typeof definition> {
+	protected override readonly missingInputs = "hold";
+
 	constructor(block: BlockLogicArgs) {
 		super(definition, block);
+	}
 
-		this.onRecalcInputs(({ size, offset, normalized }) => {
-			const res = normalized.add(offset).mul(size);
-			this.output.result.set("vector3", res);
-			this.output.x.set("number", res.X);
-			this.output.y.set("number", res.Y);
-			this.output.z.set("number", res.Z);
-		});
+	protected override calculate({
+		size,
+		offset,
+		normalized,
+	}: AllInputKeysToObject<(typeof definition)["input"]>): AllOutputKeysToObject<(typeof definition)["output"]> {
+		const res = normalized.add(offset).mul(size);
+		return {
+			result: { type: "vector3", value: res },
+			x: { type: "number", value: res.X },
+			y: { type: "number", value: res.Y },
+			z: { type: "number", value: res.Z },
+		};
 	}
 }
+const page = BlockCreation.page((article) => {
+	article.addPage("Scaling a position");
+	{
+		article.addHeader("How Result is worked out");
+		article.addBody("<b>Normalized Offset</b> is added to <b>Normalized Input</b> first.");
+		article.addBody(
+			"The sum is then multiplied by <b>Size</b> on each axis: X by X, Y by Y and Z by Z. That gives <b>Result Position</b>.",
+		);
+		article.addBody("For example, an input of (0.5, 0.5, 0) with a Size of (200, 100, 0) gives (100, 50, 0).");
+		article.addBody(
+			"<b>X component</b>, <b>Y component</b> and <b>Z component</b> give the three parts of Result Position.",
+		);
+	}
+});
+
 export const NormalizedToAbsoluteBlock = {
 	...BlockCreation.defaults,
 	displayName: "Normalized To Absolute",
 	id: "normalizedtoabsolute",
-	description: "Converts a given normalized vector into a sized vector with offset. Goes well with a Touchscreen.",
+	description: "Scales and offsets a normalized vector. Goes well with a Touchscreen.",
+	page,
 	modelSource: autoModel("DoubleGenericLogicBlockPrefab", "Norm->Abs", BlockCreation.Categories.converterVector),
 	search: { aliases: ["crosshair", "ptss"], partialAliases: ["gui"] },
 	logic: { definition, ctor: Logic },

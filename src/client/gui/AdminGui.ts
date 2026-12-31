@@ -1,13 +1,13 @@
 import { Players } from "@rbxts/services";
 import { FlyController } from "client/controller/FlyController";
+import { SpectateController } from "client/controller/SpectateController";
 import { ConfigControlList } from "client/gui/configControls/ConfigControlsList";
 import { SavePopup } from "client/gui/popup/SavePopup";
 import { Content, Sidebar } from "client/gui/popup/SettingsPopup";
 import { LogControl } from "client/gui/static/LogControl";
 import { PlayerDataStorage } from "client/PlayerDataStorage";
+import { Ponder } from "client/ponders/Ponder";
 import { BuildingDiffer } from "client/tutorial2/BuildingDiffer";
-import { TestTutorial } from "client/tutorial2/tutorials/TestTutorial";
-import { TutorialStarter } from "client/tutorial2/TutorialStarter";
 import { Control } from "engine/client/gui/Control";
 import { Interface } from "engine/client/gui/Interface";
 import { InputController } from "engine/client/InputController";
@@ -17,8 +17,9 @@ import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { Strings } from "engine/shared/fixes/String.propmacro";
 import { PlayerRank } from "engine/shared/PlayerRank";
 import { Colors } from "shared/Colors";
-import { CustomRemotes } from "shared/Remotes";
+import { CustomRemotes, sendAdminCommand } from "shared/Remotes";
 import { TestFramework } from "shared/test/TestFramework";
+import type { FoliageController } from "client/controller/FoliageController";
 import type {
 	ConfigControlListDefinition,
 	ConfigControlTemplateList,
@@ -27,12 +28,12 @@ import type { SettingsPopup2Definition } from "client/gui/popup/SettingsPopup";
 import type { Popup, PopupController } from "client/gui/PopupController";
 import type { PlayModeController } from "client/modes/PlayModeController";
 import type { TutorialsService } from "client/tutorial/TutorialService";
+import type { TutorialService } from "client/tutorial2/TutorialService";
 import type { Component } from "engine/shared/component/Component";
-import type { GameHost } from "engine/shared/GameHost";
 import type { GameHostBuilder } from "engine/shared/GameHostBuilder";
 import type { Switches } from "engine/shared/Switches";
 import type { ReadonlyPlot } from "shared/building/ReadonlyPlot";
-import type { AnnouncementDisplay } from "shared/Remotes";
+import type { AnnouncementDisplay, ServerKind } from "shared/Remotes";
 
 const getNumberID = (idOrName: string) => tonumber(idOrName) ?? Players.GetUserIdFromNameAsync(idOrName);
 
@@ -53,7 +54,7 @@ const report = (done: string, request: () => Response) =>
 		LogControl.instance.addLine(done, Colors.green);
 	});
 
-const join = (jobId: string) => report(`Joining ${jobId}`, () => CustomRemotes.admin.adminJoinServer.send(jobId));
+const join = (jobId: string) => report(`Joining ${jobId}`, () => sendAdminCommand("joinServer", jobId));
 
 @injectable
 export class ShowAdminGui extends HostedService {
@@ -61,6 +62,7 @@ export class ShowAdminGui extends HostedService {
 		if (!PlayerRank.isDev(Players.LocalPlayer) && !PlayerRank.isMod(Players.LocalPlayer)) return;
 		host.services.registerService(this);
 		host.services.registerService(FlyController);
+		host.services.registerService(SpectateController);
 	}
 	avatarMimic = new ObservableValue<boolean>(true);
 	useExternal = new ObservableValue<boolean>(false);
@@ -68,15 +70,15 @@ export class ShowAdminGui extends HostedService {
 	constructor(@inject popupController: PopupController) {
 		super();
 
-		let state = false;
-		let popup: Popup;
+		let popup: Popup | undefined;
 		const hideUnhide = () => {
-			state = !state;
-			if (state) {
-				popup = popupController.showPopup(new AdminPopup());
-			} else {
+			if (popup && !popup.isDestroyed()) {
 				popup.destroy();
+				popup = undefined;
+				return;
 			}
+
+			popup = popupController.showPopup(new AdminPopup());
 		};
 
 		// samlovebutter
@@ -187,7 +189,7 @@ class DeveloperAnnouncementTab extends ConfigControlList {
 				.initToObservable(allv);
 			this.addButton("Announce", () => {
 				report(allv.get() ? "Announced to all servers" : "Announced to this server", () =>
-					CustomRemotes.admin.adminAnnounce.send({
+					sendAdminCommand("announce", {
 						payload: {
 							text: msgv.get(),
 							display: displayv.get(),
@@ -225,9 +227,21 @@ class DeveloperModerationTab extends ConfigControlList {
 					.setDescription("Record keeping")
 					.initToObservable(preasonv);
 
+				this.addButton("Spectate", () => {
+					const player = Players.GetPlayerByUserId(getNumberID(pid.get()));
+					if (!player) {
+						LogControl.instance.addLine(`${pid.get()} is not in this server`, Colors.red);
+						return;
+					}
+
+					adminPopup.hideThenDestroy();
+					di.resolve<SpectateController>().target.set(player);
+				})
+					.setDescription("Follows the target with your camera; switch players with the bottom bar")
+					.button.setButtonText("Spectate");
 				this.addButton("Kick", () => {
 					report(`Kicked ${pid.get()}`, () =>
-						CustomRemotes.admin.adminKickPlayer.send({
+						sendAdminCommand("kick", {
 							plrID: getNumberID(pid.get()),
 							displayReason: dreasonv.get(),
 							privateReason: preasonv.get(),
@@ -244,7 +258,7 @@ class DeveloperModerationTab extends ConfigControlList {
 
 					const shown = duration === -1 ? "permanently" : `for ${Strings.prettyTime(duration)}`;
 					report(`Banned ${pid.get()} ${shown}`, () =>
-						CustomRemotes.admin.adminBanPlayer.send({
+						sendAdminCommand("ban", {
 							plrID: getNumberID(pid.get()),
 							duration,
 							displayReason: dreasonv.get(),
@@ -253,9 +267,7 @@ class DeveloperModerationTab extends ConfigControlList {
 					);
 				}).button.setButtonText("Ban");
 				this.addButton("Unban", () => {
-					report(`Unbanned ${pid.get()}`, () =>
-						CustomRemotes.admin.adminUnbanPlayer.send({ plrID: getNumberID(pid.get()) }),
-					);
+					report(`Unbanned ${pid.get()}`, () => sendAdminCommand("unban", { plrID: getNumberID(pid.get()) }));
 				}).button.setButtonText("Unban");
 			}
 
@@ -263,20 +275,99 @@ class DeveloperModerationTab extends ConfigControlList {
 			{
 				const messagev = new ObservableValue<string>("");
 				this.addString("Message") //
-					.setDescription("Sent to the target player as a warning popup they cannot close for 10 seconds")
+					.setDescription("Warns the target player with a popup they cannot close for 10 seconds")
 					.initToObservable(messagev);
 				this.addButton("Send Message", () => {
 					report(`Messaged ${pid.get()}`, () =>
-						CustomRemotes.admin.adminMessagePlayer.send({
+						sendAdminCommand("message", {
 							plrID: getNumberID(pid.get()),
 							text: messagev.get(),
 						}),
 					);
 				}).button.setButtonText("Send");
 			}
+
+			this.addCategory("Fun");
+			{
+				const speedv = new ObservableValue<number>(150);
+				this.addSlider("Fling Speed", { min: 10, max: 1000, step: 10 })
+					.setDescription("Studs per second, thrown up and to a random side")
+					.initToObservable(speedv);
+				this.addButton("Fling", () => {
+					report(`Flung ${pid.get()}`, () =>
+						sendAdminCommand("fling", {
+							plrID: getNumberID(pid.get()),
+							speed: speedv.get(),
+						}),
+					);
+				}).button.setButtonText("Fling");
+				this.addButton("Smite", () => {
+					report(`Smote ${pid.get()}`, () => sendAdminCommand("smite", { plrID: getNumberID(pid.get()) }));
+				}).button.setButtonText("Smite");
+			}
 		});
 	}
 }
+
+// game.ServerRegion's IATA codes, by the airport's city and ISO country. Roblox publishes no list and adds regions
+// over time, so a code missing here is shown as "Unknown (code)"
+const serverRegions: { readonly [code in string]?: readonly [city: string, country: string] } = {
+	IAD: ["Washington", "US"],
+	JFK: ["New York", "US"],
+	LGA: ["New York", "US"],
+	EWR: ["Newark", "US"],
+	ATL: ["Atlanta", "US"],
+	MIA: ["Miami", "US"],
+	ORD: ["Chicago", "US"],
+	DFW: ["Dallas", "US"],
+	DEN: ["Denver", "US"],
+	PHX: ["Phoenix", "US"],
+	LAX: ["Los Angeles", "US"],
+	SJC: ["San Jose", "US"],
+	SFO: ["San Francisco", "US"],
+	SEA: ["Seattle", "US"],
+	YYZ: ["Toronto", "CA"],
+	YUL: ["Montreal", "CA"],
+	GRU: ["São Paulo", "BR"],
+	SCL: ["Santiago", "CL"],
+	LHR: ["London", "GB"],
+	AMS: ["Amsterdam", "NL"],
+	FRA: ["Frankfurt", "DE"],
+	HAM: ["Hamburg", "DE"],
+	CDG: ["Paris", "FR"],
+	MAD: ["Madrid", "ES"],
+	MXP: ["Milan", "IT"],
+	WAW: ["Warsaw", "PL"],
+	ARN: ["Stockholm", "SE"],
+	DXB: ["Dubai", "AE"],
+	JNB: ["Johannesburg", "ZA"],
+	BOM: ["Mumbai", "IN"],
+	DEL: ["Delhi", "IN"],
+	SIN: ["Singapore", "SG"],
+	HKG: ["Hong Kong", "HK"],
+	ICN: ["Seoul", "KR"],
+	NRT: ["Tokyo", "JP"],
+	HND: ["Tokyo", "JP"],
+	KIX: ["Osaka", "JP"],
+	SYD: ["Sydney", "AU"],
+	MEL: ["Melbourne", "AU"],
+};
+
+// a flag is the country's two letters as Unicode regional indicator symbols, which start at U+1F1E6 for A
+const flagOf = (country: string) => utf8.char(0x1f1e6 + country.byte(1)[0] - 65, 0x1f1e6 + country.byte(2)[0] - 65);
+
+const regionLabelOf = (code: string): string | undefined => {
+	if (code === "") return undefined;
+
+	const known = serverRegions[code];
+	return known ? `${flagOf(known[1])} ${known[0]}` : `Unknown (${code})`;
+};
+
+const kindLabels: { readonly [k in ServerKind]: string } = {
+	public: "Public",
+	private: "Private",
+	reserved: "Reserved",
+};
 
 class DeveloperServersTab extends ConfigControlList {
 	constructor(gui: ConfigControlListDefinition & ConfigControlTemplateList, value: ObservableValue<PlayerConfig>) {
@@ -302,7 +393,7 @@ class DeveloperServersTab extends ConfigControlList {
 				// The roster arrives over a remote function, so the rows are appended once it answers rather
 				// than blocking the tab's construction on the round trip.
 				task.spawn(() => {
-					const result = CustomRemotes.admin.adminServerList.send(undefined);
+					const result = sendAdminCommand("serverList", undefined);
 					if (this.isDestroyed()) return;
 
 					if (!result.success) {
@@ -314,8 +405,17 @@ class DeveloperServersTab extends ConfigControlList {
 						const isSelf = server.jobId === game.JobId;
 						const row = this.addButton(server.jobId, () => join(server.jobId));
 
+						const ping = server.pingMs === undefined ? "" : ` · ${math.round(server.pingMs)} ms`;
+						const load = server.highLoad ? " · HIGH LOAD" : "";
+						const players = `${server.players} player${server.players === 1 ? "" : "s"}${ping}${load}`;
+						const details = isSelf
+							? `This server · ${players}`
+							: `${players} · Announced ${Strings.prettySecondsAgo(server.secondsAgo)}`;
+						const region = regionLabelOf(server.region);
+						const kind = server.kind === undefined ? "" : `${kindLabels[server.kind]} · `;
+						const names = server.names && server.names.size() > 0 ? `\n${server.names.join("\n")}` : "";
 						row.setDescription(
-							isSelf ? "This server" : `Announced ${Strings.prettySecondsAgo(server.secondsAgo)}`,
+							`${kind}${region !== undefined ? `${region} · ${details}` : details}${names}`,
 						);
 						row.button.setButtonText(isSelf ? "Current" : "Join");
 						if (isSelf) row.button.setButtonInteractable(false);
@@ -329,7 +429,7 @@ class DeveloperServersTab extends ConfigControlList {
 class DeveloperSwitchesTab extends ConfigControlList {
 	constructor(gui: ConfigControlListDefinition & ConfigControlTemplateList, value: ObservableValue<PlayerConfig>) {
 		super(gui);
-		this.$onInjectAuto((adminGui: ShowAdminGui, di: DIContainer) => {
+		this.$onInjectAuto((adminGui: ShowAdminGui, di: DIContainer, playerData: PlayerDataStorage) => {
 			this.addCategory("Logs");
 			{
 				for (const [k, v] of asMap(di.resolve<Switches>().registered)) {
@@ -346,13 +446,26 @@ class DeveloperSwitchesTab extends ConfigControlList {
 					.setDescription("Toggle replacing your avatar with your original account's")
 					.initToObservable(adminGui.avatarMimic);
 
+				const customChat = new ObservableValue(value.get().interface.customChat);
+				this.addToggle("Custom chat")
+					.setDescription("The game's chat window, with images, instead of Roblox's. Only for you")
+					.initToObservable(customChat);
+				this.event.subscribeObservable(customChat, (enabled) =>
+					playerData.sendPlayerConfig({ interface: { customChat: enabled } }),
+				);
+
 				const fly = di.tryResolve<FlyController>();
 				if (fly) {
 					this.addToggle("Fly / Noclip")
-						.setDescription(
-							"Noclip flight, passes through everything. WASD and E/Q move, Shift accelerates, Ctrl slows",
-						)
+						.setDescription("Fly through everything. WASD and E/Q move, Shift speeds up, Ctrl slows")
 						.initToObservable(fly.enabled);
+				}
+
+				const foliage = di.tryResolve<FoliageController>();
+				if (foliage) {
+					this.addToggle("Collidable trees")
+						.setDescription("Trees you run into fall over flat. Only you see it")
+						.initToObservable(foliage.collidableTrees);
 				}
 			}
 			this.event.subscribeObservable(adminGui.avatarMimic, (s) =>
@@ -381,6 +494,8 @@ class DeveloperManageDataTab extends ConfigControlList {
 					adminPopup.destroy();
 					const val = pid.get();
 					const pds = PlayerDataStorage.forPlayer(getNumberID(val));
+					if (!pds) return;
+
 					const scope = di.beginScope((builder) => {
 						builder.registerSingletonValue(pds);
 					});
@@ -402,7 +517,7 @@ class DeveloperManageDataTab extends ConfigControlList {
 					.initToObservable(slotv);
 				this.addButton("Unlock Slot", () => {
 					report(`Unlocked ${pid.get()}'s slot ${slotv.get()}`, () =>
-						CustomRemotes.admin.adminUnlockSlot.send({ plrID: getNumberID(pid.get()), index: slotv.get() }),
+						sendAdminCommand("unlockSlot", { plrID: getNumberID(pid.get()), index: slotv.get() }),
 					);
 				}).button.setButtonText("Unlock");
 			}
@@ -411,7 +526,7 @@ class DeveloperManageDataTab extends ConfigControlList {
 				this.addButton("Load and Set", () => {
 					const val = pid.get();
 					report(`Reloaded and saved ${val}'s data`, () =>
-						CustomRemotes.admin.adminUpdateMeta.send({ plrID: getNumberID(val) }),
+						sendAdminCommand("updateMeta", { plrID: getNumberID(val) }),
 					);
 				}).button.setButtonText("Submit");
 			}
@@ -429,7 +544,7 @@ class DeveloperManageDataTab extends ConfigControlList {
 
 				this.addButton("Grant", () => {
 					report(`Granted ${limitv.get()}x ${blockIdv.get()} to ${pid.get()}`, () =>
-						CustomRemotes.admin.adminGrantBlock.send({
+						sendAdminCommand("grantBlock", {
 							plrID: getNumberID(pid.get()),
 							blockId: blockIdv.get(),
 							limit: limitv.get(),
@@ -438,12 +553,30 @@ class DeveloperManageDataTab extends ConfigControlList {
 				}).button.setButtonText("Grant");
 				this.addButton("Remove", () => {
 					report(`Removed ${blockIdv.get()} from ${pid.get()}`, () =>
-						CustomRemotes.admin.adminGrantBlock.send({
+						sendAdminCommand("grantBlock", {
 							plrID: getNumberID(pid.get()),
 							blockId: blockIdv.get(),
+							limit: undefined,
 						}),
 					);
 				}).button.setButtonText("Remove");
+			}
+			this.addCategory("Achievements");
+			{
+				const achievementIdv = new ObservableValue<string>("");
+
+				this.addString("Achievement ID") //
+					.setDescription("Completes it for this player, who must be on this server")
+					.initToObservable(achievementIdv);
+
+				this.addButton("Grant", () => {
+					report(`Granted ${achievementIdv.get()} to ${pid.get()}`, () =>
+						sendAdminCommand("grantAchievement", {
+							plrID: getNumberID(pid.get()),
+							achievementId: achievementIdv.get(),
+						}),
+					);
+				}).button.setButtonText("Grant");
 			}
 			this.addCategory("Migrate");
 			{
@@ -460,7 +593,7 @@ class DeveloperManageDataTab extends ConfigControlList {
 
 				this.addButton("Submit", () => {
 					report(`Migrated ${fromV.get()} to ${toV.get()}`, () =>
-						CustomRemotes.admin.adminMigrate.send({
+						sendAdminCommand("migrate", {
 							from: getNumberID(fromV.get()),
 							to: getNumberID(toV.get()),
 						}),
@@ -473,12 +606,9 @@ class DeveloperManageDataTab extends ConfigControlList {
 			const wipe = this.addButton("Wipe Meta", () => {
 				if (!SAFETYLOCK.get()) return;
 				const val = pid.get();
-				report(`Wiped ${val}'s slot list`, () => CustomRemotes.admin.adminWipeData.send(getNumberID(val)));
+				report(`Wiped ${val}'s slot list`, () => sendAdminCommand("wipeData", getNumberID(val)));
 			})
-				.setDescription(
-					"Cuts the target off from their saves: clears their slot list so nothing shows up in game. " +
-						"The builds themselves are NOT deleted and come back if the list is restored",
-				)
+				.setDescription("Hides all the target's saves. Nothing is deleted; restore the list to undo")
 				.button.setButtonText("DEATH");
 			wipe.setVisibleAndEnabled(false);
 
@@ -507,11 +637,12 @@ class DeveloperTutorialTab extends ConfigControlList {
 						task.spawn(() => di.resolve<TutorialsService>().run(tutorial));
 					});
 				}
-				this.addButton("[2] Run TestTutorial", () => {
-					const stepController = new TutorialStarter();
-					TestTutorial.start(stepController, true);
-					di.resolve<GameHost>().parent(stepController);
-				});
+				for (const tutorial of di.resolve<TutorialService>().allTutorials) {
+					this.addButton(`[2] run '${tutorial.name}'`, () => {
+						adminPopup.destroy();
+						task.spawn(() => di.resolve<TutorialService>().run(tutorial));
+					});
+				}
 			}
 		});
 	}
@@ -526,7 +657,35 @@ class DeveloperTestsTab extends ConfigControlList {
 		gui.AutomaticCanvasSize = Enum.AutomaticSize.Y;
 		gui.ScrollingEnabled = true;
 
-		this.$onInjectAuto((di: DIContainer) => {
+		this.$onInjectAuto((di: DIContainer, popupController: PopupController) => {
+			this.addCategory("Ponders");
+			this.addButton("Ponder TEST", () => {
+				const blockList = di.resolve<BlockList>();
+				Ponder.open(blockList.blocks.particleemitter!, blockList, popupController);
+			}).button.setButtonText("Run");
+			// a block dropped from height, and two welded blocks tipped off a ledge, to check physics and pausing
+			this.addButton("Ponder physics TEST", () => {
+				Ponder.openBuilt(
+					(p) =>
+						p
+							.setTitle("Physics", "Falling and welded blocks")
+							.step(2, (s) => s.placeBlock("ledge", "block", new CFrame(-3, 0, 0)))
+							.step(6, (s) =>
+								s
+									.placeBlock("faller", "block", new CFrame(5, 8, 0))
+									.placeBlock("pairA", "block", new CFrame(-2, 2, 0))
+									.placeBlock("pairB", "block", new CFrame(0, 2, 0))
+									.weld("pairA", "pairB")
+									.unanchor("faller")
+									.unanchor("pairA")
+									.unanchor("pairB")
+									.text("The faller drops, and the welded pair tips off the ledge as one"),
+							),
+					di.resolve<BlockList>(),
+					popupController,
+				);
+			}).button.setButtonText("Run");
+
 			const tests = TestFramework.findAllTests();
 
 			this.addCategory(`Tests (${tests.size()})`);

@@ -53,7 +53,7 @@ const sliderDefinition = {
 		targetPos: {
 			displayName: "Target Position (%)",
 			unit: "Percent", // I dident want to deal with changing max values with scaling
-			tooltip: "Use `(studs/(total_length/2))*100` to get the offset-to-percent",
+			tooltip: "Position along the slider's travel, in percent",
 			types: {
 				number: {
 					config: 0,
@@ -87,7 +87,7 @@ const sliderDefinition = {
 		},
 		stiffness: {
 			displayName: "Responsiveness",
-			tooltip: "Specifies the sharpness of the servo motor in reaching the Target Angle.",
+			tooltip: "Specifies the sharpness of the slider in reaching the Target Position.",
 			types: {
 				number: {
 					config: 45,
@@ -127,7 +127,14 @@ const sliderDefinition = {
 			connectorHidden: true,
 		},
 	},
-	output: {},
+	output: {
+		position: {
+			displayName: "Position (%)",
+			unit: "Percent",
+			tooltip: "Where the carriage is, on the same scale as Target Position",
+			types: ["number"],
+		},
+	},
 } satisfies BlockLogicFullBothDefinitions;
 
 const sd_tpos = sliderDefinition.input.targetPos;
@@ -166,7 +173,7 @@ function getPercent2Studs(percent: number, totalLength: number) {
 
 // fake like reality
 class FakePrismatic {
-	private currentOffset = 0;
+	currentOffset = 0;
 	targetOffset: number;
 	speed: number;
 	responsiveness: number;
@@ -228,7 +235,7 @@ const updateType = t.intersection(
 type UpdateType = t.Infer<typeof updateType>;
 
 const update = ({ block, frame }: UpdateType) => {
-	if (!block) return;
+	if (!block?.FindFirstChild("TrackBase")?.FindFirstChild("Weld")) return;
 
 	const weld = block.TrackBase.Weld;
 	// if it receives an event it means cframe is enabled
@@ -344,6 +351,12 @@ abstract class SliderBlockLogic_Base extends InstanceBlockLogic<typeof sliderDef
 			}
 		});
 
+		const travel = default_length * blockScale.Z;
+		this.onTicc(() => {
+			const studs = fakePrismatic ? fakePrismatic.currentOffset : slider.CurrentPosition;
+			this.output.position.set("number", (studs / travel) * 100);
+		});
+
 		const disableSelf = () => {
 			if (preSim !== undefined) {
 				preSim.Disconnect();
@@ -399,6 +412,44 @@ class Edge_Limit_SliderBlockLogic_Wide extends SliderBlockLogic_Base {
 	}
 }
 
+/** `travel` is how far 100% moves the carriage at scale 1, in studs */
+const sliderPage = (travel: number, centered: boolean) =>
+	BlockCreation.page((article) => {
+		article.addPage("Sliding");
+		{
+			article.addHeader("Target Position");
+			article.addBody(
+				centered
+					? `<b>Target Position (%)</b> moves the carriage from where it sits as built. 100 moves it ${travel} studs one way and -100 the same distance the other way.`
+					: `<b>Target Position (%)</b> moves the carriage from where it sits as built, at one end. 0 keeps it there and 100 moves it ${travel} studs along.`,
+			);
+			article.addBody("That distance follows the slider's scale along its length.");
+			article.addBody(
+				"<b>Position (%)</b> outputs where the carriage is now, on the same scale. For example, it outputs 100 when the carriage is at the 100 position.",
+			);
+			article.addBody(
+				"<b>Speed</b> is how fast the carriage moves, in studs per second. <b>Max Force</b> is the most force it uses, and <b>Responsiveness</b> is how sharply it reaches the position. Scaling the slider up raises its force.",
+			);
+			article.addBody("With <b>Powered</b> off, the carriage is not driven and slides freely.");
+		}
+		article.addPage("Infinite Torque");
+		{
+			article.addHeader("Moving without a force limit");
+			article.addBody(
+				"With <b>Infinite Torque</b> on, the carriage moves to <b>Target Position (%)</b> whatever is attached, and <b>Max Force</b> does nothing.",
+			);
+			article.addBody(
+				"Each physics step, the carriage moves <b>Responsiveness</b> percent of the distance that is left, but never faster than <b>Speed</b>. This means it slows down as it gets close. At <b>Responsiveness</b> 0 it does not move.",
+			);
+			article.addBody("With <b>Powered</b> off in this mode, the carriage stays where it is.");
+		}
+	});
+const railPage = sliderPage(sliderWidth / 2, true);
+const centeredCarriagePage = sliderPage((sliderWidth - 1) / 2, true);
+const edgeCarriagePage = sliderPage(sliderWidth - 1, false);
+const centeredWidePage = sliderPage((sliderWidth - 3) / 2, true);
+const edgeWidePage = sliderPage(sliderWidth - 3, false);
+
 const search = {
 	partialAliases: ["rail", "track"],
 };
@@ -406,18 +457,22 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 	// the id VVV
 	// TSliderDualPlate
 	tsliderdualplate: {
+		lagWeight: 1,
 		displayName: "Linear Rail Slider",
 		description: "It slides along, waiting to be destroyed like my sanity.", // gotta make sure it fits with the theme of depres.. warm happiness!
 		limitFamily: "slider",
+		page: railPage,
 		search,
 		logic: { ctor: SliderBlockLogic, definition: sliderDefinition, events: SliderBlockLogic_Base.events },
 	},
 	// TSliderFull
 	// above but with a guide
 	tsliderfull: {
+		lagWeight: 1,
 		displayName: "Linear Carriage Slider",
 		description: "A slider but it gives the carriage a hug.",
 		limitFamily: "slider",
+		page: railPage,
 		search,
 		logic: { ctor: SliderBlockLogic, definition: sliderDefinition, events: SliderBlockLogic_Base.events },
 	},
@@ -425,18 +480,22 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 	// TSliderCenter
 	// above but with a smaller carriage (and centered)
 	tslidercenter: {
+		lagWeight: 1,
 		displayName: "Linear Carriage Slider (Centered)",
 		description: "Slides linearly with a carriage in the center.",
 		limitFamily: "slider",
+		page: centeredCarriagePage,
 		search,
 		logic: { ctor: Limit_SliderBlockLogic, definition: sliderDefinition, events: SliderBlockLogic_Base.events },
 	},
 	// TSliderEdge
 	// above but the carriage is at the end
 	tslideredge: {
+		lagWeight: 1,
 		displayName: "Linear Carriage Slider (Edge)",
 		description: "Slides linearly with a carriage at the edge.",
 		limitFamily: "slider",
+		page: edgeCarriagePage,
 		search,
 		logic: {
 			ctor: Edge_Limit_SliderBlockLogic,
@@ -448,9 +507,11 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 	// TSliderCenterWide
 	// TSliderCenter but with a wide carriage
 	tslidercenterwide: {
+		lagWeight: 1,
 		displayName: "Linear Wide Carriage Slider (Centered)",
 		description: "Slides linearly with a carriage in the center. But its a wide carriage.",
 		limitFamily: "slider",
+		page: centeredWidePage,
 		search,
 		logic: {
 			ctor: Limit_SliderBlockLogic_Wide,
@@ -461,9 +522,11 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 	// TSliderEdgeWide
 	// TSliderEdge but with a wide carriage
 	tslideredgewide: {
+		lagWeight: 1,
 		displayName: "Linear Wide Carriage Slider (Edge)",
 		description: "Slides linearly with a carriage at the edge. But its a wide carriage.",
 		limitFamily: "slider",
+		page: edgeWidePage,
 		search,
 		logic: {
 			ctor: Edge_Limit_SliderBlockLogic_Wide,

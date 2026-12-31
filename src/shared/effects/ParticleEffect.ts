@@ -1,3 +1,4 @@
+import { Workspace } from "@rbxts/services";
 import { BlockManager } from "shared/building/BlockManager";
 import { EffectBase } from "shared/effects/EffectBase";
 import type { EffectCreator } from "shared/effects/EffectBase";
@@ -15,7 +16,16 @@ type Args = {
 	readonly lifetime?: NumberRange;
 	readonly color?: Color3;
 	readonly colorSequence?: ColorSequence;
+	/** Seconds after which each client disables the particle itself, so the effect does not wait on a second, droppable send */
+	readonly duration?: number;
 };
+/** Whether an emitter an effect has set would be running with the setting on */
+const RUNNING = "effectRunning";
+const setRunning = (particle: ParticleEmitter, running: boolean, shown: boolean) => {
+	if (particle.GetAttribute(RUNNING) !== running) particle.SetAttribute(RUNNING, running);
+	particle.Enabled = running && shown;
+};
+
 @injectable
 export class ParticleEffect extends EffectBase<Args> {
 	static instance?: ParticleEffect;
@@ -25,7 +35,29 @@ export class ParticleEffect extends EffectBase<Args> {
 		ParticleEffect.instance = this;
 	}
 
-	override justRun({ particle, isEnabled, acceleration, color, scale, lifetime, colorSequence }: Args): void {
+	/** @client Also applies to the emitters already running, which are sent nothing while they stay on */
+	setShown(shown: boolean): void {
+		if (shown === this.shown) return;
+
+		this.shown = shown;
+		for (const particle of Workspace.WaitForChild("Plots").GetDescendants()) {
+			if (!particle.IsA("ParticleEmitter")) continue;
+
+			const running = particle.GetAttribute(RUNNING);
+			if (running !== undefined) particle.Enabled = shown && running === true;
+		}
+	}
+
+	override justRun({
+		particle,
+		isEnabled,
+		acceleration,
+		color,
+		scale,
+		lifetime,
+		colorSequence,
+		duration,
+	}: Args): void {
 		if (!particle || !particle.Parent) return;
 
 		const part = particle.Parent;
@@ -37,9 +69,17 @@ export class ParticleEffect extends EffectBase<Args> {
 			);
 		}
 
-		if (isEnabled !== undefined) particle.Enabled = isEnabled;
+		if (lifetime) particle.Lifetime = lifetime;
+		// callers also switch the emitter on themselves just before sending, so it is switched off here
+		const running = isEnabled ?? (particle.Enabled || particle.GetAttribute(RUNNING) === true);
+		setRunning(particle, running, this.shown);
 		if (acceleration !== undefined) particle.Acceleration = acceleration;
 		if (color) particle.Color = new ColorSequence(color);
 		if (colorSequence) particle.Color = colorSequence;
+
+		if (duration === undefined) return;
+		task.delay(duration, () => {
+			if (particle.Parent) setRunning(particle, false, this.shown);
+		});
 	}
 }

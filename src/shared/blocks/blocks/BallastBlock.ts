@@ -1,3 +1,4 @@
+import { GameMaterials } from "engine/shared/data/Materials";
 import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockCreation } from "shared/blocks/BlockCreation";
 import { BlockManager } from "shared/building/BlockManager";
@@ -9,8 +10,7 @@ const definition = {
 	input: {
 		density: {
 			displayName: "Density",
-			tooltip:
-				"Amount of mass per unit volume. The more dense a part is, the more force it takes to accelerate it.",
+			tooltip: "Mass per unit volume. A denser block takes more force to move.",
 			unit: "m/V",
 			types: {
 				number: {
@@ -61,9 +61,9 @@ class Logic extends InstanceBlockLogic<typeof definition, BallastModel> {
 
 		this.on(({ density }) => {
 			const currentPhysProp = this.instance.Part.CurrentPhysicalProperties;
-			const materialPhysProp = new PhysicalProperties(this.instance.Part.Material);
+			const material = GameMaterials.get(GameMaterials.of(this.instance.Part.Material));
 			const physProp = new PhysicalProperties(
-				materialPhysProp.Density + density * scale,
+				material.physics.density + density * scale,
 				currentPhysProp.Friction,
 				currentPhysProp.Elasticity,
 				currentPhysProp.FrictionWeight,
@@ -74,11 +74,26 @@ class Logic extends InstanceBlockLogic<typeof definition, BallastModel> {
 	}
 }
 
+const densityClamp = definition.input.density.types.number.clamp;
+const page = BlockCreation.page((article) => {
+	article.addPage("Weight");
+	{
+		article.addHeader("Density");
+		article.addBody(
+			`<b>Density</b> is added on top of the density of the block's material, from ${densityClamp.min} to ${densityClamp.max}. A higher value makes the block heavier.`,
+		);
+		article.addBody(
+			"It can change in ride mode, so the machine can take on or drop weight. On a scaled block, the added density is multiplied by how many times its volume grew. For example, scaling every side by 2 multiplies it by 8.",
+		);
+	}
+});
+
 export const BallastBlock = {
 	...BlockCreation.defaults,
 	id: "ballast",
 	displayName: "Ballast",
 	description: "(Un)managable weight of existence. Now in compact form!",
+	page,
 
 	logic: { definition, ctor: Logic },
 	search: { partialAliases: ["weight"] },

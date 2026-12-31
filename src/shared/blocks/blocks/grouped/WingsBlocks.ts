@@ -1,9 +1,12 @@
-import { RunService, Workspace } from "@rbxts/services";
+import { RunService } from "@rbxts/services";
+import { GameMaterials } from "engine/shared/data/Materials";
 import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockCreation } from "shared/blocks/BlockCreation";
+import { BlockManager } from "shared/building/BlockManager";
 import { GameDefinitions } from "shared/data/GameDefinitions";
 import { GameEnvironment } from "shared/data/GameEnvironment";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
+import type { Component } from "engine/shared/component/Component";
 import type { PlacedBlockConfig } from "shared/blockLogic/BlockConfig";
 import type {
 	BlockLogicFullBothDefinitions,
@@ -16,7 +19,7 @@ const definition = {
 	input: {
 		enabled: {
 			displayName: "Enabled",
-			tooltip: "Disables aerodynamic properties if you are a fan of using this block for other purposes",
+			tooltip: "Turn off to remove its aerodynamics and use it for other purposes",
 			types: {
 				bool: {
 					config: true,
@@ -41,9 +44,17 @@ const FORCE_MULTIPLIER = -20.5; // F = -ρ * A * v * CL, ~~ -(5 * 5.3 * 4)
 const HEIGHT_FACTOR_EXPONENT = 2; // for h = 1 - (y/H)^exp
 const MIN_HORIZONTAL_SPEED = 30; // Minimum horizontal speed for full lift (studs/sec) - lower for easier gliding
 const MIN_SPEED = 0.1; // optimization n shit
-const MIN_LIFT = 100;
+/** Steps ahead a wing's angle is worked out for */
+const FORCE_LEAD = 1;
+/** Lift from the angle of attack, as a share of what the air pushing on the wing's face gives */
+const ANGLE_LIFT = 0.6;
+/**
+ * How hard level wings push against the craft turning about its up axis, as a share of the lift the same speed gives.
+ * Measured in Studio: this doubles what a pair of wings resists yaw by without it
+ */
+const YAW_DAMPING = 0.003;
 
-/** Aerofoil geometry, so the lift solver and the jet exhaust wash cannot disagree about it. */
+/** Aerofoil geometry, for the lift solver and the jet exhaust wash. */
 export namespace WingGeometry {
 	/**
 	 * The aerofoil: the face perpendicular to the part's thinnest axis, with its outward direction and area.
@@ -59,17 +70,210 @@ export namespace WingGeometry {
 		return { normal: cframe.LookVector, area: size.X * size.Y };
 	}
 
-	/** Per-axis area the lift force is scaled by. */
-	export function effectiveSurface(wing: BasePart): Vector3 {
-		const area = wing.Size.X * wing.Size.Z;
-		if (wing.IsA("WedgePart")) {
-			// wedge area acts as lift, divided by 2 for balance
-			const thickness = wing.Size.X;
-			return new Vector3(area, thickness, thickness).div(2);
-		}
+	function isWedge(wing: BasePart): boolean {
+		return wing.IsA("WedgePart") || (wing.IsA("Part") && wing.Shape === Enum.PartType.Wedge);
+	}
 
-		const thickness = wing.Size.Y;
-		return new Vector3(thickness, area, thickness);
+	/** The part's own axis its lift acts along, whatever its scale: a wedge's triangle faces X, a panel's flat side Y */
+	export function liftAxis(wing: BasePart): "X" | "Y" {
+		return isWedge(wing) ? "X" : "Y";
+	}
+
+	/** Per-axis area the lift force is scaled by: the face's area along the lift axis, its thickness along the others */
+	export function effectiveSurface(wing: BasePart): Vector3 {
+		const size = wing.Size;
+		const axis = liftAxis(wing);
+		const thickness = size[axis];
+		const area = (size.X * size.Y * size.Z) / thickness;
+		const surface = new Vector3(axis === "X" ? area : thickness, axis === "Y" ? area : thickness, thickness);
+
+		// wedge area acts as lift, divided by 2 for balance
+		return isWedge(wing) ? surface.div(2) : surface;
+	}
+}
+
+let lastSeat: { readonly blocks: Instance; readonly at: number; readonly seat: BasePart | undefined } | undefined;
+/** The build's Driver seat, which tells the craft's up; looked for once for all the wings of a ride, asking in one frame */
+const driverSeatOf = (block: BlockModel): BasePart | undefined => {
+	const blocks = block.Parent;
+	if (!blocks) return;
+
+	if (lastSeat?.blocks !== blocks || os.clock() - lastSeat.at > 1) {
+		const seatBlock = blocks
+			.GetChildren()
+			.find((b) => BlockManager.manager.id.get(b as BlockModel) === ("vehicleseat" as BlockId));
+		const seat = seatBlock?.FindFirstChild("VehicleSeat") as BasePart | undefined;
+		lastSeat = { blocks, at: os.clock(), seat };
+	}
+	return lastSeat.seat;
+};
+
+/**
+ * Weights each new lift by its rate of change: a change that goes on the same way passes at once, one that flips back
+ * and forth between steps is cut. The force is held for a whole step, so on a craft light for its wings an uncut one
+ * overshoots more every step until the craft spins apart.
+ */
+const createLiftSmoothing = (): ((lift: Vector3) => Vector3) => {
+	// simulated on one wing pushing a mass: stable to 1.6 times the lift per mass an even average is, with less delay
+	const trendShare = 0.3;
+	const minWeight = 0.2;
+
+	let smoothed = Vector3.zero;
+	let last = Vector3.zero;
+	let trend = Vector3.zero;
+	let activity = 0;
+
+	return (lift) => {
+		const change = lift.sub(last);
+		last = lift;
+
+		const rate = change.Magnitude;
+		trend = trend.Lerp(change, trendShare);
+		activity = math.max(activity + (rate - activity) * trendShare, rate);
+
+		const steadiness = activity > 0 ? math.min(trend.Magnitude / activity, 1) : 1;
+		smoothed = smoothed.Lerp(lift, minWeight + (1 - minWeight) * steadiness);
+		return smoothed;
+	};
+};
+
+/** The aerodynamics input every wing block has */
+export const WingAerodynamicsInput = definition.input.enabled;
+
+/** Simplified aerodynamics: lift on a wing surface, for as long as {@link owner} is enabled */
+export namespace WingLift {
+	/** Share of the force at sea level that a wing gives at a global height, in air of a density setting */
+	export function airAt(y: number, airDensity: number): number {
+		const height = (y - GameDefinitions.HEIGHT_OFFSET) / GameEnvironment.ZeroAirHeight;
+		const factor = math.clamp(1 - math.pow(height, HEIGHT_FACTOR_EXPONENT), 0, 1);
+		// builds are tuned to lift that fades with height by this much
+		return (airDensity * factor) / (2 - factor);
+	}
+
+	export function simulate(owner: Component, wing: BasePart, block: BlockModel, airDensity: number): void {
+		// Create force constraints
+		const attachment = new Instance("Attachment");
+		attachment.Parent = wing;
+		const vectorForce = new Instance("VectorForce");
+		vectorForce.Parent = wing;
+		vectorForce.RelativeTo = Enum.ActuatorRelativeTo.Attachment0;
+		vectorForce.Attachment0 = attachment;
+
+		// Set up wing material properties
+		const density = math.max(0.7, GameMaterials.get(BlockManager.manager.material.get(block)).physics.density / 2);
+		wing.CustomPhysicalProperties = new PhysicalProperties(density, 0.3, 0.5, 1, 1);
+
+		const effectiveSurface = WingGeometry.effectiveSurface(wing);
+		const faceNormal = WingGeometry.liftAxis(wing) === "X" ? Vector3.xAxis : Vector3.yAxis;
+		// the airflow along the face keeps 5% of its share, so gliding loses little speed
+		const alongFaceShare = 0.05;
+		const airflowShare = faceNormal.add(Vector3.one.sub(faceNormal).mul(alongFaceShare));
+
+		if (RunService.IsStudio()) vectorForce.Visible = true;
+
+		const area = effectiveSurface.Dot(faceNormal);
+		const seat = driverSeatOf(block);
+
+		let lastForceEnabled: boolean | undefined;
+		let lastForce = vectorForce.Force;
+		const smoothLift = createLiftSmoothing();
+
+		const step = (dt: number) => {
+			if (wing.Parent === undefined) {
+				return;
+			}
+
+			// Step 1: Calculate effective velocity including rotation
+			// Linear velocity component
+			const linearVelocity = wing.AssemblyLinearVelocity;
+
+			// Angular velocity contribution: v = ω × r (cross product)
+			// where r is the vector from center of mass to wing position
+			const angularVelocity = wing.AssemblyAngularVelocity;
+			const wingPosition = wing.Position;
+			let wingCFrame = wing.CFrame;
+			let relativePosition = wingPosition.sub(wing.AssemblyCenterOfMass);
+
+			// The force is held until the next step, and one for the angle the wing had swings a short plane harder and
+			// harder at speed, so it is worked out for the angle the wing is turning to. Its place on the craft turns
+			// along, as a propeller's blade would lose thrust otherwise
+			const turn = angularVelocity.mul(dt * FORCE_LEAD);
+			const angle = turn.Magnitude;
+			if (angle > 0) {
+				const ahead = CFrame.fromAxisAngle(turn, angle);
+				wingCFrame = ahead.mul(wingCFrame.Rotation).add(wingPosition);
+				relativePosition = ahead.mul(relativePosition);
+			}
+			const rotationalVelocity = angularVelocity.Cross(relativePosition);
+
+			// Total effective velocity
+			const effectiveVelocity = linearVelocity.add(rotationalVelocity);
+
+			// Step 2: Calculate horizontal speed for lift scaling
+			const horizontalVelocity = new Vector3(effectiveVelocity.X, 0, effectiveVelocity.Z);
+			const horizontalSpeed = horizontalVelocity.Magnitude;
+
+			// Gradual lift dropoff using smoothstep curve
+			// Provides smooth transition from 0 to full lift
+			const speedRatio = math.min(horizontalSpeed / MIN_HORIZONTAL_SPEED, 1);
+			const speedFactor = speedRatio * speedRatio * (3 - 2 * speedRatio); // Smoothstep interpolation
+
+			// Step 3: Convert to local space
+			const relativeVelocity = wingCFrame.PointToObjectSpace(wingPosition.add(effectiveVelocity));
+			let yawForce = Vector3.zero;
+			// a wing that turns apart from the seat is a propeller, a rotor or a control surface
+			if (seat && seat.AssemblyRootPart === wing.AssemblyRootPart) {
+				const up = seat.CFrame.UpVector;
+				const level = wingCFrame.VectorToWorldSpace(faceNormal).Dot(up) ** 2;
+				const yawVelocity = up.mul(angularVelocity.Dot(up)).Cross(relativePosition);
+				yawForce = wingCFrame.VectorToObjectSpace(
+					yawVelocity.mul(FORCE_MULTIPLIER * YAW_DAMPING * level * area),
+				);
+			}
+
+			// Step 4: Reduce drag along the face to prevent speed loss during gliding
+			const adjustedVelocity = relativeVelocity.mul(airflowShare);
+
+			// Step 5: Apply force multiplier to adjusted velocity
+			const velocityForce = adjustedVelocity.mul(FORCE_MULTIPLIER);
+
+			// Step 6: Calculate lift force based on effective surface
+			const liftForce = effectiveSurface.mul(velocityForce).add(yawForce);
+
+			// Step 7: Add the lift the angle of attack gives, across the airflow: it adds no drag
+			const speed = effectiveVelocity.Magnitude;
+			let angleLift = Vector3.zero;
+			if (speed > MIN_SPEED) {
+				const direction = effectiveVelocity.div(speed);
+				const normal = wingCFrame.VectorToWorldSpace(faceNormal);
+				const sine = direction.Dot(normal);
+				const across = normal.sub(direction.mul(sine));
+				angleLift = wingCFrame.VectorToObjectSpace(
+					across.mul(FORCE_MULTIPLIER * ANGLE_LIFT * area * speed * sine),
+				);
+			}
+			const scaledLiftForce = liftForce.add(angleLift).mul(speedFactor);
+
+			// Step 8: Cut short spikes, keep lasting changes
+			const smoothedForce = smoothLift(scaledLiftForce);
+
+			// Step 9: Apply the air's thinning with height, and its density setting
+			const finalForce = smoothedForce.mul(airAt(wingPosition.Y, airDensity));
+
+			const enabled = speed > MIN_SPEED;
+			if (lastForceEnabled !== enabled) {
+				lastForceEnabled = enabled;
+				vectorForce.Enabled = enabled;
+			}
+			// A constraint write dirties the physics solver, so a wing holding steady — parked, or level in
+			// still air — should not pay for one. Vector3 compares by value, so this only skips a no-op.
+			if (lastForce !== finalForce) {
+				lastForce = finalForce;
+				vectorForce.Force = finalForce;
+			}
+		};
+		// 60 times a second whatever the frame rate: held for a whole frame at 30 FPS, the force spun short planes apart
+		owner.event.eventHandler.register(RunService.BindToSimulation(step));
 	}
 }
 
@@ -79,10 +283,10 @@ class Logic extends InstanceBlockLogic<typeof definition, WingBlock> {
 	constructor(block: InstanceBlockLogicArgs, @tryInject playerData?: PlayerDataStorage) {
 		super(definition, block);
 
-		const fluidForcesEnabled = !playerData?.config.get().environment.physics.simplified_aerodynamics;
+		const physics = playerData?.config.get().environment.physics;
+		const fluidForcesEnabled = !physics?.simplified_aerodynamics;
 		if (fluidForcesEnabled) {
 			this.instance.WingSurface.EnableFluidForces = true;
-			return;
 		}
 
 		this.onkFirstInputs(["enabled"], ({ enabled }) => {
@@ -91,118 +295,9 @@ class Logic extends InstanceBlockLogic<typeof definition, WingBlock> {
 				this.disable();
 				return;
 			}
+			if (fluidForcesEnabled) return;
 
-			// Create force constraints
-			const attachment = new Instance("Attachment");
-			attachment.Parent = this.instance.WingSurface;
-			const vectorForce = new Instance("VectorForce");
-			vectorForce.Parent = this.instance.WingSurface;
-			vectorForce.RelativeTo = Enum.ActuatorRelativeTo.Attachment0;
-			vectorForce.Attachment0 = attachment;
-
-			// Set up wing material properties
-			const density = math.max(0.7, new PhysicalProperties(this.instance.WingSurface.Material).Density / 2);
-			this.instance.WingSurface.CustomPhysicalProperties = new PhysicalProperties(density, 0.3, 0.5, 1, 1);
-
-			const wing = this.instance.WingSurface;
-			const effectiveSurface = WingGeometry.effectiveSurface(wing);
-
-			if (RunService.IsStudio()) vectorForce.Visible = true;
-
-			// gravity and wing mass are static for the ride, so the lift threshold is resolved once
-			const wingWeight = Workspace.Gravity * wing.Mass;
-			let lastForceEnabled: boolean | undefined;
-			let lastForce = vectorForce.Force;
-
-			this.event.subscribe(RunService.PostSimulation, () => {
-				if (wing.Parent === undefined) {
-					return;
-				}
-
-				// Step 1: Calculate effective velocity including rotation
-				// Linear velocity component
-				const linearVelocity = wing.AssemblyLinearVelocity;
-
-				// Angular velocity contribution: v = ω × r (cross product)
-				// where r is the vector from center of mass to wing position
-				const angularVelocity = wing.AssemblyAngularVelocity;
-				const wingCFrame = wing.CFrame;
-				const wingPosition = wingCFrame.Position;
-				const relativePosition = wingPosition.sub(wing.AssemblyCenterOfMass);
-				const rotationalVelocity = angularVelocity.Cross(relativePosition);
-
-				// Total effective velocity
-				const effectiveVelocity = linearVelocity.add(rotationalVelocity);
-
-				// Step 2: Calculate horizontal speed for lift scaling
-				const horizontalVelocity = new Vector3(effectiveVelocity.X, 0, effectiveVelocity.Z);
-				const horizontalSpeed = horizontalVelocity.Magnitude;
-
-				// Gradual lift dropoff using smoothstep curve
-				// Provides smooth transition from 0 to full lift
-				const speedRatio = math.min(horizontalSpeed / MIN_HORIZONTAL_SPEED, 1);
-				const speedFactor = speedRatio * speedRatio * (3 - 2 * speedRatio); // Smoothstep interpolation
-
-				// Step 3: Convert to local space
-				const relativeVelocity = wingCFrame.PointToObjectSpace(wingPosition.add(effectiveVelocity));
-
-				// Step 4: Reduce horizontal drag to prevent speed loss during gliding
-				// Only apply force multiplier to vertical component (Y) for lift
-				// Reduce horizontal components (X, Z) to minimize drag
-				const HORIZONTAL_DRAG_REDUCTION = 0.05; // Reduce horizontal drag by 95%
-				const adjustedVelocity = new Vector3(
-					relativeVelocity.X * HORIZONTAL_DRAG_REDUCTION,
-					relativeVelocity.Y, // Full vertical component for lift
-					relativeVelocity.Z * HORIZONTAL_DRAG_REDUCTION,
-				);
-
-				// Step 5: Apply force multiplier to adjusted velocity
-				const velocityForce = adjustedVelocity.mul(FORCE_MULTIPLIER);
-
-				// Step 6: Calculate lift force based on effective surface
-				const liftForce = effectiveSurface.mul(velocityForce);
-
-				let intermediate = Vector3.zero;
-				if (linearVelocity.Magnitude > MIN_SPEED) {
-					const airflowDir = linearVelocity.Unit.mul(-1); // opposite motion
-					const dot = airflowDir.Dot(wingCFrame.UpVector);
-					const aoa = math.asin(math.clamp(dot, -1, 1));
-					const test = airflowDir.mul(math.abs(aoa) * effectiveVelocity.Magnitude);
-					intermediate = liftForce.add(test);
-				}
-
-				// Step 7: Scale lift by speed factor (less lift at low speeds)
-				const scaledLiftForce = liftForce.add(intermediate).mul(speedFactor);
-
-				// Step 8: Average with previous force for stability
-				const averagedForce = scaledLiftForce.add(lastForce).div(2);
-
-				// Step 9: Apply height factor (air density decreases with altitude)
-				const heightFactor = math.clamp(
-					1 -
-						math.pow(
-							(wingPosition.Y - GameDefinitions.HEIGHT_OFFSET) / GameEnvironment.ZeroAirHeight,
-							HEIGHT_FACTOR_EXPONENT,
-						),
-					0,
-					1,
-				);
-
-				// Step 10: Apply final force
-				const finalForce = averagedForce.mul(heightFactor);
-
-				const enabled = finalForce.Magnitude > wingWeight;
-				if (lastForceEnabled !== enabled) {
-					lastForceEnabled = enabled;
-					vectorForce.Enabled = enabled;
-				}
-				// A constraint write dirties the physics solver, so a wing holding steady — parked, or level in
-				// still air — should not pay for one. Vector3 compares by value, so this only skips a no-op.
-				if (lastForce !== finalForce) {
-					lastForce = finalForce;
-					vectorForce.Force = finalForce;
-				}
-			});
+			WingLift.simulate(this, this.instance.WingSurface, this.instance, physics.airDensityMultiplier);
 		});
 	}
 
@@ -212,13 +307,42 @@ class Logic extends InstanceBlockLogic<typeof definition, WingBlock> {
 }
 
 const logic: BlockLogicInfo = { definition, ctor: Logic };
+
+const page = BlockCreation.page((article) => {
+	article.addPage("Stall angle");
+	{
+		article.addHeader("Angle of attack");
+		article.addBody(
+			"A wing's angle of attack is the angle between its flat face and the direction it moves through the air. Lift grows with it up to the stall angle. Past the stall angle, lift gets smaller.",
+		);
+		article.addBody("The stall angle depends on <b>Aerodynamics</b> in Settings, Physics:");
+		article.addBody("<b>Realistic</b>: 20°.");
+		article.addBody("<b>Simplified</b>: 45°. Past it, lift fades gradually instead of dropping suddenly.");
+	}
+	article.addPage("Simplified lift");
+	{
+		article.addHeader("Speed, size and height");
+		article.addBody(
+			`With <b>Simplified</b> aerodynamics, a wing gives full lift only when its level speed is ${MIN_HORIZONTAL_SPEED} studs per second or faster. Level speed counts only movement across the ground, not up or down. Below that speed, lift gets smaller, down to nothing at a level speed of 0.`,
+		);
+		article.addBody("A bigger wing face gives more lift.");
+		article.addBody(
+			"In a build with a Driver seat, level wings fixed to the same body as the seat also push against yaw, which is turning the nose left or right. The bigger they are and the further out, the more they push.",
+		);
+		article.addBody(
+			`Lift gets weaker as the wing goes higher, and is gone at an altitude of ${GameEnvironment.ZeroAirHeight} studs. <b>Air density</b> in Settings, Physics scales it too.`,
+		);
+	}
+});
 const list: BlockBuildersWithoutIdAndDefaults = {
 	wing1x1: {
 		displayName: "Wing Panel",
 		description: "A part with advanced aerodynamic properties",
 		limitFamily: "wing",
 		logic,
+		page,
 		mirror: { behaviour: "wedgeWing" },
+		search: { aliases: ["wing1x2", "wing 1x2", "wing1x3", "wing 1x3", "wing1x4", "wing 1x4"] },
 	},
 	wing1x2: {
 		displayName: "Wing 1x2",
@@ -226,6 +350,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		hidden: true,
 		limitFamily: "wing",
 		logic,
+		page,
 		mirror: { behaviour: "wedgeWing" },
 	},
 	wing1x3: {
@@ -234,6 +359,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		hidden: true,
 		limitFamily: "wing",
 		logic,
+		page,
 		mirror: { behaviour: "wedgeWing" },
 	},
 	wing1x4: {
@@ -242,6 +368,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		hidden: true,
 		limitFamily: "wing",
 		logic,
+		page,
 		mirror: { behaviour: "wedgeWing" },
 	},
 	wedgewing1x1: {
@@ -249,7 +376,18 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		description: "A wedge shaped wing",
 		limitFamily: "wing",
 		logic,
+		page,
 		mirror: { behaviour: "wedgeWing" },
+		search: {
+			aliases: [
+				"wedgewing1x2",
+				"wedge wing 1x2",
+				"wedgewing1x3",
+				"wedge wing 1x3",
+				"wedgewing1x4",
+				"wedge wing 1x4",
+			],
+		},
 	},
 	wedgewing1x2: {
 		displayName: "Wedge Wing 1x2",
@@ -257,6 +395,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		hidden: true,
 		limitFamily: "wing",
 		logic,
+		page,
 		mirror: { behaviour: "wedgeWing" },
 	},
 	wedgewing1x3: {
@@ -265,6 +404,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		hidden: true,
 		limitFamily: "wing",
 		logic,
+		page,
 		mirror: { behaviour: "wedgeWing" },
 	},
 	wedgewing1x4: {
@@ -273,6 +413,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		hidden: true,
 		limitFamily: "wing",
 		logic,
+		page,
 		mirror: { behaviour: "wedgeWing" },
 	},
 	wingrounding: {

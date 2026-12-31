@@ -12,6 +12,7 @@ import { Instances } from "engine/shared/fixes/Instances";
 import { Strings } from "engine/shared/fixes/String.propmacro";
 import { CustomRemotes } from "shared/Remotes";
 import { ReplicatedAssets } from "shared/ReplicatedAssets";
+import { Sound } from "shared/Sound";
 import type { CheckBoxControlDefinition } from "client/gui/controls/CheckBoxControl";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
 import type { ReadonlyObservableValue } from "engine/shared/event/ObservableValue";
@@ -234,7 +235,9 @@ export class AchievementsGui extends PartialControl<AchievementsGuiParts> {
 		const achs: { [k in string]: AchievementControl } = {};
 		const as = achievementController.allAchievements.get();
 
-		const orderMap = as.order.mapToMap((v, i) => $tuple(v, i));
+		// 1-based positions, so the `?? 0` below sorts an unlisted achievement before the first one
+		const orderMap = new Map<string, number>();
+		as.order.forEach((v, i) => orderMap.set(v, i + 1));
 		const sortedOrder = [...as.order].sort((l, r) => {
 			const lc = playerData.achievements.get()?.[l]?.completed ?? false;
 			const rc = playerData.achievements.get()?.[r]?.completed ?? false;
@@ -320,12 +323,14 @@ export class AchievementController extends HostedService {
 				channel?.DisplaySystemMessage(
 					`<b><font color='#FF0000'>${player.DisplayName}</font> obtained secret achievement <font color='#B88FFF'>"${name}"</font>!</b>`,
 				);
+				Sound.load(hiddenAchSound);
 				hiddenAchSound.TimePosition = 0;
 				hiddenAchSound.Play();
 			} else {
 				channel?.DisplaySystemMessage(
 					`<font color='#FF0000'>${player.DisplayName}</font> unlocked achievement <font color='#FFD700'>"${name}"</font>!`,
 				);
+				Sound.load(commonAchSound);
 				commonAchSound.TimePosition = 0;
 				commonAchSound.Play();
 			}

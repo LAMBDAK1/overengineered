@@ -1,4 +1,5 @@
 import { ContentProvider, Players, ReplicatedStorage, RunService } from "@rbxts/services";
+import { ClientTelemetry } from "client/ClientTelemetry";
 import { LoadingController } from "client/controller/LoadingController";
 import { BSOD } from "client/gui/BSOD";
 import { SandboxGame } from "client/SandboxGame";
@@ -10,10 +11,9 @@ import { CustomRemotes } from "shared/Remotes";
 task.spawn(() => {
 	const terrainModels = ReplicatedStorage.FindFirstChild("TerrainModels");
 	if (terrainModels) ContentProvider.PreloadAsync(terrainModels.GetDescendants());
-
-	const allSoundIDs = ReplicatedStorage.Assets.GetDescendants().filter((value) => value.IsA("Sound"));
-	ContentProvider.PreloadAsync(allSoundIDs);
 });
+
+ClientTelemetry.watchErrors();
 
 const host = LoadingController.run("Initializing", () => {
 	Interface.getInterface<{ Version: TextLabel }>().Version.Text =
@@ -29,7 +29,10 @@ const host = LoadingController.run("Initializing", () => {
 
 	const host = LoadingController.run("Initializing services", () => builder.build());
 	host.onEnable(() => CustomRemotes.playerLoaded.send());
-	LoadingController.run("Starting services", () => host.run());
+	LoadingController.run("Starting services", () => {
+		host.run();
+		SandboxGame.playCutscene(host.services);
+	});
 
 	return host;
 });

@@ -14,6 +14,14 @@ export class PlayerSettingsCamera extends ConfigControlList {
 			this.addSlider("Field of View", { min: 1, max: 120, inputStep: 1 }) //
 				.initToObjectPart(value, ["graphics", "camera", "fov"], "value");
 
+			this.addSlider("Zoom Field of View", { min: 1, max: 120, inputStep: 1 }) //
+				.initToObjectPart(value, ["graphics", "camera", "zoomFov"], "value")
+				.setDescription("Field of View while the Zoom key is held, set in Keybinds");
+
+			this.addToggle("Sensitivity follows Field of View") //
+				.initToObjectPart(value, ["graphics", "camera", "fovSensitivity"])
+				.setDescription("The camera turns slower as you zoom in, so aiming feels the same");
+
 			this.addToggle("Improved") //
 				.initToObjectPart(value, ["graphics", "camera", "improved"]);
 

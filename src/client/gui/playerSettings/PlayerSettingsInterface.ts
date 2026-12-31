@@ -1,4 +1,5 @@
 import { ConfigControlList } from "client/gui/configControls/ConfigControlsList";
+import { defaultToolOrder } from "client/tools/ToolController";
 import { Observables } from "engine/shared/event/Observables";
 import { PlayerConfigDefinition } from "shared/config/PlayerConfig";
 import type {
@@ -19,7 +20,15 @@ export class PlayerSettingsInterface extends ConfigControlList {
 			this.addToggle("FPS counter")
 				.setDescription("Shows the frame rate readout. Turning it off stops the measurement too")
 				.initToObjectPart(value, ["interface", "fpsCounter"]);
-
+			this.addToggle("Tips in chat")
+				.setDescription("Posts a tip in chat every 5 minutes. All tips are in the help, under Tips")
+				.initToObjectPart(value, ["interface", "chatTips"]);
+			this.addToggle("Surveys")
+				.setDescription("Asks how you are enjoying the game once per update")
+				.initToObjectPart(value, ["interface", "surveys"]);
+			this.addToggle("Player nametags")
+				.setDescription("Shows the names above other players. Set a key for it in Keybinds")
+				.initToObjectPart(value, ["interface", "nametags"]);
 			const searchv = this.event.addObservable(
 				Observables.createObservableSwitchFromObject(value, {
 					changed: { interface: { searchBehaviour: { onSubmit: false } } },
@@ -43,9 +52,37 @@ export class PlayerSettingsInterface extends ConfigControlList {
 			this.addToggle("Clear selection on unequip")
 				.setDescription("Deselects the current block when build tool is put away")
 				.initToObjectPart(value, ["interface", "unequipClearSelection"]);
+			this.addToggle("Paint placed blocks")
+				.setDescription("Off: the building tool places blocks in their own colors and materials")
+				.initToObjectPart(value, ["interface", "buildPaint"]);
+			this.addSlider("Group fade", { min: 0, max: 1, inputStep: 0.01 })
+				.setDescription("How see-through blocks outside an open group are. At 1 they are hidden")
+				.initToObjectPart(value, ["interface", "groupFade"]);
 			this.addButton("Reset Window Properties", () => windowPositions?.resetAll()) //
 				.setDescription("Puts every movable window back to its starting position and size")
 				.button.setButtonText("Reset");
+			this.addButton("Reset Hotbar Order", () => {
+				const config = value.get();
+				value.set({ ...config, interface: { ...config.interface, toolOrder: defaultToolOrder } });
+			}) //
+				.setDescription("Puts the build tools back in their starting order")
+				.button.setButtonText("Reset");
+		}
+
+		this.addCategory("Telemetry").setTooltipText("Live ride mode statistics");
+		{
+			this.addToggle("Altitude") //
+				.setDescription("Height above the ground")
+				.initToObjectPart(value, ["interface", "telemetry", "altitude"]);
+			this.addToggle("Gravity") //
+				.setDescription("Strength of gravity where you are")
+				.initToObjectPart(value, ["interface", "telemetry", "gravity"]);
+			this.addToggle("Position") //
+				.setDescription("Your X and Z coordinates")
+				.initToObjectPart(value, ["interface", "telemetry", "position"]);
+			this.addToggle("Time") //
+				.setDescription("How long the current ride has lasted")
+				.initToObjectPart(value, ["interface", "telemetry", "time"]);
 		}
 
 		this.addCategory("Beacons") //
@@ -55,6 +92,9 @@ export class PlayerSettingsInterface extends ConfigControlList {
 				.initToObjectPart(value, ["interface", "beacons", "players"]);
 			this.addToggle("Plot") //
 				.initToObjectPart(value, ["interface", "beacons", "plot"]);
+			this.addToggle("Measure from camera") //
+				.initToObjectPart(value, ["interface", "beacons", "fromCamera"])
+				.setDescription("Beacon distances are measured from your camera instead of your character");
 		}
 
 		this.addCategory("Units");
@@ -100,7 +140,7 @@ export class PlayerSettingsInterface extends ConfigControlList {
 				["m/s", { description: "meters per second, unit of science" }],
 				["km/h", { description: "kilometers per hour, the sensible unit" }],
 				["MPH", { description: "miles per hour, MURICA" }],
-				["Mach", { description: "The speed of sound" }],
+				["Mach", { description: "The speed of sound, slower in thin air" }],
 			]).initToObservable(speedv);
 			//
 			this.addSwitch("Altimeter", [
@@ -158,6 +198,9 @@ export class PlayerSettingsInterface extends ConfigControlList {
 		{
 			this.addToggle("Syntax highlight in code editor") //
 				.initToObjectPart(value, ["interface", "syntaxHighlight"]);
+			this.addToggle("Typing assists in code editor")
+				.setDescription("Adds closing brackets and end, and indents, as you type")
+				.initToObjectPart(value, ["interface", "typingAssists"]);
 
 			const dfide = PlayerConfigDefinition.visuals.config.ide;
 			const color = (name: string, token: keyof typeof dfide & string) =>

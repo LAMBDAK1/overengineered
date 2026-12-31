@@ -1,4 +1,5 @@
 import { Workspace } from "@rbxts/services";
+import { Cutscene } from "client/scene/Cutscene";
 import { ChunkLoader } from "client/terrain/ChunkLoader";
 import { DefaultChunkGenerator } from "client/terrain/DefaultChunkGenerator";
 import { FlatTerrainRenderer } from "client/terrain/FlatTerrainRenderer";
@@ -7,16 +8,44 @@ import { RealisticChunkGenerator } from "client/terrain/RealisticChunkGenerator"
 import { TerrainChunkRenderer } from "client/terrain/TerrainChunkRenderer";
 import { TriangleChunkRenderer } from "client/terrain/TriangleChunkRenderer";
 import { WaterTerrainChunkRenderer } from "client/terrain/WaterTerrainChunkRenderer";
+import { Keybinds } from "engine/client/Keybinds";
 import { ComponentChildren } from "engine/shared/component/ComponentChildren";
 import { HostedService } from "engine/shared/di/HostedService";
 import { Objects } from "engine/shared/fixes/Objects";
 import { CustomRemotes } from "shared/Remotes";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
 
+/** Above this, the Load distance slider asks first: very high distances can crash weaker devices */
+export const LOAD_DISTANCE_WARN = 96;
+const loadDistanceStep = 8;
+const loadDistanceKeybinds = {
+	up: Keybinds.registerDefinition("environment_loadDistanceUp", ["Environment", "Load distance up"], []),
+	down: Keybinds.registerDefinition("environment_loadDistanceDown", ["Environment", "Load distance down"], []),
+} as const;
+
 @injectable
 export class TerrainController extends HostedService {
-	constructor(@inject playerData: PlayerDataStorage) {
+	constructor(@inject playerData: PlayerDataStorage, @inject keybinds: Keybinds) {
 		super();
+
+		// the keys stop at the distance the slider would ask about, and only lower a distance already past it
+		const stepLoadDistance = (by: number) => {
+			const current = playerData.config.get().environment.terrain.loadDistance;
+			const distance = math.clamp(current + by, 1, math.max(current, LOAD_DISTANCE_WARN));
+			if (distance === current) return;
+			playerData.sendPlayerConfig({ environment: { terrain: { loadDistance: distance } } });
+		};
+		for (const [key, by] of [
+			[loadDistanceKeybinds.up, loadDistanceStep],
+			[loadDistanceKeybinds.down, -loadDistanceStep],
+		] as const) {
+			this.event.subscribeRegistration(() =>
+				keybinds.fromDefinition(key).onDown(() => {
+					stepLoadDistance(by);
+					return "Sink";
+				}),
+			);
+		}
 
 		const loaders = this.parent(new ComponentChildren<ChunkLoader>(true));
 
@@ -25,6 +54,9 @@ export class TerrainController extends HostedService {
 		const seenCells = new Set<string>();
 		let pendingChunks = 0;
 		const recordChunk = (chunkX: number, chunkZ: number, chunkSize: number) => {
+			// what a cutscene flies over is not explored
+			if (Cutscene.isPlaying) return;
+
 			const minX = math.floor((chunkX * chunkSize) / EXPLORED_CELL);
 			const maxX = math.ceil(((chunkX + 1) * chunkSize) / EXPLORED_CELL) - 1;
 			const minZ = math.floor((chunkZ * chunkSize) / EXPLORED_CELL);
@@ -58,6 +90,7 @@ export class TerrainController extends HostedService {
 		// track each loader with its load-distance factor (triangle water renders at 2x) to push load-distance changes live
 		let activeLoaders: { readonly loader: ChunkLoader; readonly factor: number }[] = [];
 		let triangleLoader: ChunkLoader | undefined;
+		let voxelLoader: ChunkLoader | undefined;
 		const addLoader = (loader: ChunkLoader, factor: number) => {
 			loaders.add(loader);
 			activeLoaders.push({ loader, factor });
@@ -67,6 +100,7 @@ export class TerrainController extends HostedService {
 			loaders.clear();
 			activeLoaders = [];
 			triangleLoader = undefined;
+			voxelLoader = undefined;
 
 			const config = {
 				snowOnly: terrain.snowOnly,
@@ -76,6 +110,16 @@ export class TerrainController extends HostedService {
 				generator: terrain.generator,
 			};
 			const generator = terrain.generator === "Realistic" ? RealisticChunkGenerator : DefaultChunkGenerator;
+			const simple = terrain.water.simple;
+			const addSimpleWater = (level: number, onChunk?: typeof recordChunk) =>
+				addLoader(
+					new ChunkLoader(
+						FlatTerrainRenderer(0, 2048, { ...config, water: { color: terrain.water.color.color, level } }),
+						terrain.loadDistance,
+						onChunk,
+					),
+					1,
+				);
 
 			switch (terrain.kind) {
 				case "Triangle":
@@ -86,26 +130,29 @@ export class TerrainController extends HostedService {
 					);
 					addLoader(triangleLoader, 1);
 
-					if (terrain.water.enabled) {
-						addLoader(new ChunkLoader(WaterTerrainChunkRenderer(), terrain.loadDistance * 2), 2);
+					if (terrain.water.enabled && simple) {
+						addSimpleWater(0);
+					} else if (terrain.water.enabled) {
+						voxelLoader = new ChunkLoader(WaterTerrainChunkRenderer(), terrain.loadDistance * 2);
+						addLoader(voxelLoader, 2);
 					}
 
 					break;
 				case "Classic":
-					addLoader(
-						new ChunkLoader(
-							TerrainChunkRenderer(generator, terrain.foliage, config),
-							terrain.loadDistance,
-							recordChunk,
-						),
-						1,
+					voxelLoader = new ChunkLoader(
+						TerrainChunkRenderer(generator, terrain.foliage, { ...config, noWater: simple }),
+						terrain.loadDistance,
+						recordChunk,
 					);
+					addLoader(voxelLoader, 1);
+					// measured in Studio: Classic's water surface sits 6 studs below sea level
+					if (simple) addSimpleWater(-6);
 					break;
 				case "Flat":
 				case "Lava":
 					addLoader(
 						new ChunkLoader(
-							FlatTerrainRenderer(0.5 - 0.01 + (terrain.kind === "Lava" ? -1.5 : 0), 2048, config),
+							FlatTerrainRenderer(terrain.kind === "Lava" ? 1.5 : 0, 2048, config),
 							terrain.loadDistance,
 							recordChunk,
 						),
@@ -113,7 +160,13 @@ export class TerrainController extends HostedService {
 					);
 					break;
 				case "Water":
-					addLoader(new ChunkLoader(WaterTerrainChunkRenderer(), terrain.loadDistance, recordChunk), 1);
+					if (simple) {
+						addSimpleWater(0, recordChunk);
+						break;
+					}
+
+					voxelLoader = new ChunkLoader(WaterTerrainChunkRenderer(), terrain.loadDistance, recordChunk);
+					addLoader(voxelLoader, 1);
 					break;
 				case "Void":
 					break;
@@ -130,21 +183,22 @@ export class TerrainController extends HostedService {
 			for (const { loader } of activeLoaders) {
 				loader.setForwardLoading(terrain.forwardLoading);
 			}
-			// Only Triangle chunks are instances, where keeping them costs memory but is genuinely smoother. Every
-			// other renderer unloads by writing voxels, which costs about what the load did — turning that off buys
-			// no smoothness and grows memory for as long as the player keeps exploring.
+			// Voxels unload by writing air, which costs about what the load did, so they stay unless the player asks.
 			triangleLoader?.setCulling(terrain.culling);
+			voxelLoader?.setCulling(terrain.cullVoxels);
 		};
 
 		const terrain = this.event.addObservable(playerData.config.fReadonlyCreateBased((c) => c.environment.terrain));
-		// only water.enabled changes which renderers load; color/waves, cloud, and loadDistance apply live without a rebuild
+		// only water.enabled and simple change which renderers load, and simple water's parts take the color when built;
+		// otherwise color/waves, cloud, and loadDistance apply live without a rebuild
 		const regenShape = (t: TerrainConfiguration) => ({
 			...t,
-			water: t.water.enabled,
+			water: [t.water.enabled, t.water.simple && t.water.color],
 			cloud: undefined,
 			loadDistance: undefined,
 			forwardLoading: undefined,
 			culling: undefined,
+			cullVoxels: undefined,
 		});
 		this.event.subscribeRegistration(() =>
 			terrain.subscribeWithCustomEquality(
@@ -180,6 +234,11 @@ export class TerrainController extends HostedService {
 			playerData.config.fReadonlyCreateBased((c) => c.environment.terrain.culling),
 		);
 		this.event.subscribeRegistration(() => cullingObs.subscribe((v) => triangleLoader?.setCulling(v)));
+
+		const cullVoxelsObs = this.event.addObservable(
+			playerData.config.fReadonlyCreateBased((c) => c.environment.terrain.cullVoxels),
+		);
+		this.event.subscribeRegistration(() => cullVoxelsObs.subscribe((v) => voxelLoader?.setCulling(v)));
 
 		const water = this.event.addObservable(
 			playerData.config.fReadonlyCreateBased((c) => c.environment.terrain.water),

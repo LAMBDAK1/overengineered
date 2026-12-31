@@ -12,6 +12,7 @@ declare global {
 		readonly index: number;
 		readonly order: number | undefined;
 		readonly saveTime: number | undefined;
+		readonly savedAt?: number; // the save's own savedAt; unset when last saved by an older version
 		readonly size?: number; // char size
 		readonly stored?: number; // zstd bytes
 		readonly compressed?: boolean; // the backend holds it as zstd; unset when not known
@@ -22,6 +23,8 @@ declare global {
 		readonly isEmpty: boolean;
 		/** The loaded plot's block configs by uuid — seeds the owner client's config cache (server-only otherwise). */
 		readonly configs?: Record<BlockUuid, PlacedBlockConfig>;
+		/** Blocks of the save left out, as the game no longer has them */
+		readonly removed?: number;
 	}>;
 
 	type SlotHistoryPart = {
@@ -52,4 +55,11 @@ declare global {
 		readonly stored?: number;
 		readonly externalError?: string;
 	}>;
+
+	type ExportSlotResponse = Response<{
+		readonly data: string;
+	}>;
+	type ImportSlotResponse =
+		| SuccessResponse<{ configs?: Record<BlockUuid, PlacedBlockConfig> }>
+		| (ErrorResponse & { readonly notImportant?: boolean });
 }

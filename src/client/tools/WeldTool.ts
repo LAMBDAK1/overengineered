@@ -1,10 +1,13 @@
 import { GamepadService, GuiService, ReplicatedStorage, RunService } from "@rbxts/services";
-import { getCursorPoint } from "client/CursorService";
+import { getCursorPoint, isOutOfReach, openBlockGroup } from "client/CursorService";
 import { MarkerWireVisualizer } from "client/gui/MarkerWireVisualizer";
+import { ConfirmPopup } from "client/gui/popup/ConfirmPopup";
 import { ToolBase } from "client/tools/ToolBase";
+import { Action } from "engine/client/Action";
 import { Control } from "engine/client/gui/Control";
 import { Interface } from "engine/client/gui/Interface";
 import { InputController } from "engine/client/InputController";
+import { Keybinds } from "engine/client/Keybinds";
 import { Component } from "engine/shared/component/Component";
 import { ComponentChild } from "engine/shared/component/ComponentChild";
 import { ComponentChildren } from "engine/shared/component/ComponentChildren";
@@ -13,14 +16,29 @@ import { Arrays } from "engine/shared/fixes/Arrays";
 import { Instances } from "engine/shared/fixes/Instances";
 import { Objects } from "engine/shared/fixes/Objects";
 import { BlockManager } from "shared/building/BlockManager";
-import { Colors } from "shared/Colors";
 import type { MainScreenLayout } from "client/gui/MainScreenLayout";
+import type { PopupController } from "client/gui/PopupController";
 import type { Tooltip } from "client/gui/static/TooltipsControl";
 import type { ActionController } from "client/modes/build/ActionController";
 import type { BuildingMode } from "client/modes/build/BuildingMode";
 import type { ClientBuilding, ClientBuildingTypes } from "client/modes/build/ClientBuilding";
+import type { PlayerDataStorage } from "client/PlayerDataStorage";
+import type { KeybindDefinition } from "engine/client/Keybinds";
 import type { ReadonlyObservableValue } from "engine/shared/event/ObservableValue";
 import type { SharedPlot } from "shared/building/SharedPlot";
+
+const weldKeybinds = {
+	hideWires: Keybinds.registerDefinition("weld_hideWires", ["Weld tool", "Hide wires"], [["F"]]),
+	weldAll: Keybinds.registerDefinition("weld_weldAll", ["Weld tool", "Weld all"], []),
+	unweldAll: Keybinds.registerDefinition("weld_unweldAll", ["Weld tool", "Unweld all"], []),
+	cancel: Keybinds.registerDefinition("weld_cancel", ["Weld tool", "Cancel"], []),
+	select: Keybinds.registerDefinition("weld_select", ["Weld tool", "Equip"], []),
+	markerSelection: Keybinds.registerDefinition(
+		"weld_markerSelection",
+		["Weld tool", "Marker selection mode"],
+		[["ButtonY"]],
+	),
+};
 
 const weldToData = (weld: WeldConstraint): ClientBuildingTypes.WeldArgs["datas"][number] => {
 	const leftPart = weld.Part0;
@@ -270,16 +288,19 @@ namespace Controllers {
 	}
 	@injectable
 	export class Gamepad extends Desktop implements IController {
-		constructor(markers: readonly Marker[], @inject clientBuilding: ClientBuilding) {
+		constructor(markers: readonly Marker[], @inject clientBuilding: ClientBuilding, @inject keybinds: Keybinds) {
 			super(markers, clientBuilding);
 
-			this.event.onKeyDown("ButtonY", () => {
-				if (GamepadService.GamepadCursorEnabled) {
-					GamepadService.DisableGamepadCursor();
-				} else {
-					GamepadService.EnableGamepadCursor(undefined);
-				}
-			});
+			this.event.subscribeRegistration(() =>
+				keybinds.fromDefinition(weldKeybinds.markerSelection).onDown(() => {
+					if (GamepadService.GamepadCursorEnabled) {
+						GamepadService.DisableGamepadCursor();
+					} else {
+						GamepadService.EnableGamepadCursor(undefined);
+					}
+					return "Pass";
+				}),
+			);
 
 			this.onDisable(() => GamepadService.DisableGamepadCursor());
 		}
@@ -293,7 +314,7 @@ namespace Scene {
 
 	@injectable
 	export class Scene extends Component {
-		constructor(@inject tool: WeldTool, @inject mainScreen: MainScreenLayout) {
+		constructor(@inject tool: WeldTool, @inject mainScreen: MainScreenLayout, @inject keybinds: Keybinds) {
 			super();
 
 			const update = () => {
@@ -345,13 +366,23 @@ namespace Scene {
 				),
 			);
 
-			const cancelLayer = this.parentGui(mainScreen.bottom.push());
-			cancelLayer
-				.addButton("Cancel") //
-				.addButtonAction(() => {
+			const weldAll = this.parent(new Action(() => tool.confirmSetAllWelds(true)));
+			const unweldAll = this.parent(new Action(() => tool.confirmSetAllWelds(false)));
+			weldAll.initKeybind(keybinds.fromDefinition(weldKeybinds.weldAll));
+			unweldAll.initKeybind(keybinds.fromDefinition(weldKeybinds.unweldAll));
+			const allLayer = this.parentGui(mainScreen.bottom.push());
+			allLayer.addButton("weld all", undefined, "buttonPositive", { width: 150 }).subscribeToAction(weldAll);
+			allLayer.addButton("unweld all", undefined, "buttonNegative", { width: 150 }).subscribeToAction(unweldAll);
+
+			const cancel = this.parent(
+				new Action(() => {
 					tool.stopDragging();
 					update();
-				});
+				}),
+			);
+			cancel.initKeybind(keybinds.fromDefinition(weldKeybinds.cancel));
+			const cancelLayer = this.parentGui(mainScreen.bottom.push());
+			cancelLayer.addButton("Cancel").subscribeToAction(cancel);
 
 			tool.selectedMarker.subscribe(update, true);
 			this.event.subscribe(GuiService.GetPropertyChangedSignal("SelectedObject"), update);
@@ -371,6 +402,9 @@ export class WeldTool extends ToolBase {
 		@inject mode: BuildingMode,
 		@inject actionController: ActionController,
 		@inject private readonly blockList: BlockList,
+		@inject private readonly clientBuilding: ClientBuilding,
+		@inject private readonly popupController: PopupController,
+		@inject private readonly playerData: PlayerDataStorage,
 		@inject di: DIContainer,
 	) {
 		super(mode);
@@ -399,20 +433,86 @@ export class WeldTool extends ToolBase {
 		};
 		this.event.onPrepare(setController);
 
-		this.event.subInput((ih) => {
-			ih.onKeyDown("F", () => Visual.hideAllWires(this.markers.getAll()));
-			ih.onKeyUp("F", () => Visual.showAllWires(this.markers.getAll()));
+		// blocks placed just before the tool was opened, or brought back by an undo, arrive after its markers were made
+		const refresh = () => {
+			this.createEverythingOnPlot(this.targetPlot.get());
+			setController();
+		};
+		this.event.subscribe(clientBuilding.pendingBlocks.changed, (pending) => {
+			if (pending === 0) refresh();
+		});
+		this.refreshOnArrival(
+			(instance) => instance.IsA("WeldConstraint") && instance.Name === "AutoWeld",
+			() => this.selectedMarker.get() !== undefined,
+			refresh,
+		);
+		this.event.subscribe(actionController.onUndo, refresh);
+		this.event.subscribe(actionController.onRedo, refresh);
+
+		this.event.subscribeRegistration(() => {
+			const hide = di.resolve<Keybinds>().fromDefinition(weldKeybinds.hideWires);
+			return [
+				hide.onDown(() => {
+					Visual.hideAllWires(this.markers.getAll());
+					return "Pass";
+				}),
+				hide.onUp(() => {
+					Visual.showAllWires(this.markers.getAll());
+					return "Pass";
+				}),
+			];
 		});
 	}
 
-	private createEverythingOnPlot(plot: SharedPlot) {
-		const welds = plot.getBlocks().flatmap((c) =>
+	private static plotWelds(plot: SharedPlot): WeldConstraint[] {
+		const inOpenGroup = (part: BasePart | undefined) => {
+			const block = BlockManager.tryGetBlockModelByPart(part);
+			return block !== undefined && !isOutOfReach(block);
+		};
+		const touchesOpenGroup = (weld: WeldConstraint) => inOpenGroup(weld.Part0) || inOpenGroup(weld.Part1);
+
+		return plot.getBlocks().flatmap((c) =>
 			c
 				.GetDescendants()
 				.filter((c) => c.IsA("WeldConstraint"))
 				.filter((c) => c.Name === "AutoWeld")
-				.filter((c) => c.Part0?.Parent !== undefined && c.Part1?.Parent !== undefined),
+				.filter((c) => c.Part0?.Parent !== undefined && c.Part1?.Parent !== undefined)
+				.filter(touchesOpenGroup),
 		);
+	}
+
+	/** Sets every weld on the target plot at once, as one undoable action */
+	setAllWelds(enabled: boolean) {
+		const plot = this.targetPlot.get();
+		const changed = WeldTool.plotWelds(plot).filter((weld) => weld.Enabled !== enabled);
+		if (changed.size() === 0) return;
+
+		for (const weld of changed) {
+			weld.Enabled = enabled;
+		}
+		this.clientBuilding.weldOperation.execute({ plot, datas: changed.map(weldToData) });
+	}
+
+	confirmSetAllWelds(enabled: boolean) {
+		const group = openBlockGroup.get();
+		const where = group === undefined ? "on the plot" : `in the group ${group}`;
+		this.popupController.showPopup(
+			new ConfirmPopup(
+				enabled ? `Weld every block ${where}?` : `Unweld every block ${where}?`,
+				enabled
+					? `Every pair of touching blocks ${where} gets welded together. You can undo this.`
+					: `Every block ${where} disconnects from the blocks it touches. You can undo this.`,
+				() => this.setAllWelds(enabled),
+			),
+		);
+	}
+
+	private createEverythingOnPlot(plot: SharedPlot) {
+		this.hasArrivals = false;
+		this.instances.clear();
+		this.markers.clear();
+
+		const welds = WeldTool.plotWelds(plot);
 		let partWelds = new Map<BasePart, WeldConstraint[]>();
 		for (const weld of welds) {
 			partWelds.getOrSet(weld.Part0!, () => []).push(weld);
@@ -449,9 +549,12 @@ export class WeldTool extends ToolBase {
 					weld.Part1.Position,
 				),
 			);
-			wire.event
-				.observableFromInstanceParam(weld, "Enabled")
-				.subscribe((enabled) => wire.colors.set([enabled ? Colors.white : Colors.red]), true);
+			const paint = () => {
+				const look = this.playerData.config.get().visuals.wires;
+				wire.colors.set([weld.Enabled ? look.weldedColor.color : look.unweldedColor.color]);
+			};
+			wire.event.observableFromInstanceParam(weld, "Enabled").subscribe(paint, true);
+			wire.event.subscribeObservable(this.playerData.config, paint);
 			wire.event
 				.observableFromInstanceParam(weld, "Archivable") //
 				.subscribe((enabled) => (wire.instance.Transparency = enabled ? 0.4 : 1), true);
@@ -465,6 +568,9 @@ export class WeldTool extends ToolBase {
 	getDisplayName(): string {
 		return "Welding";
 	}
+	getSelectKeybind(): KeybindDefinition {
+		return weldKeybinds.select;
+	}
 
 	getImageID(): string {
 		return "http://www.roblox.com/asset/?id=84532983912875";
@@ -472,8 +578,8 @@ export class WeldTool extends ToolBase {
 
 	protected getTooltips(): readonly Tooltip[] {
 		return [
-			{ keys: [["F"]], text: "Hide wires" },
-			{ keys: [["ButtonY"]], text: "Marker selection mode" },
+			{ keys: weldKeybinds.hideWires.keys, text: "Hide wires" },
+			{ keys: weldKeybinds.markerSelection.keys, text: "Marker selection mode" },
 			{ keys: [["ButtonA"]], text: "Click on marker" },
 			{ keys: [["ButtonX"]], text: "Cancel selection" },
 			{ keys: [["ButtonB"]], text: "Unequip" },

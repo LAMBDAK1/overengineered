@@ -1,7 +1,8 @@
-import { Players } from "@rbxts/services";
+import { Players, TextService } from "@rbxts/services";
 import { Component } from "engine/shared/component/Component";
 import { Objects } from "engine/shared/fixes/Objects";
 import { t } from "engine/shared/t";
+import { PlayerConfigUpdater } from "server/PlayerConfigVersioning";
 import { PublicEffects } from "shared/blocks/PublicEffects";
 import { Config } from "shared/config/Config";
 import { PlayerConfigDefinition } from "shared/config/PlayerConfig";
@@ -10,13 +11,47 @@ import type { PlayerDatabase } from "server/database/PlayerDatabase";
 import type { PlayerDatabaseData } from "server/database/PlayerDatabase";
 import type { PlayerDataStorageRemotesPlayer } from "shared/remotes/PlayerDataRemotes";
 
+const isFinite = (value: unknown) => typeIs(value, "number") && value === value && math.abs(value) < math.huge;
+
 /** The only keys a client writes; whatever passes is persisted in the player's row as-is */
 const clientDataTypes: { readonly [k in string]?: t.Type<unknown> } = {
-	lastJoin: t.number,
+	lastJoin: t.custom((value): value is number => isFinite(value)),
 	lastSeenLog: t.string,
+	lastSeenCutscene: t.string,
+	rulesAccepted: t.boolean,
+	survey: t.string,
 };
-/** lastSeenLog holds an update log header, far shorter than this */
+/** lastSeenLog and survey hold an update log header and lastSeenCutscene a cutscene id, far shorter than this */
 const MAX_DATA_STRING_LENGTH = 200;
+
+/** Limits on a player's merged settings row, so a client cannot grow it until saves fail */
+const SETTINGS_LIMITS = { stringLength: 1000, tableEntries: 500, depth: 8, values: 5000 } as const;
+
+const spawnNameUpdate = t.interface({ interface: t.interface({ customSpawn: t.interface({ name: t.string }) }) });
+
+/** Whether `settings` stays within {@link SETTINGS_LIMITS}, with every number finite so it still encodes as JSON */
+const isWithinSettingsLimits = (settings: unknown): boolean => {
+	let values = 0;
+	const fits = (value: unknown, depth: number): boolean => {
+		values++;
+		if (values > SETTINGS_LIMITS.values) return false;
+
+		if (typeIs(value, "number")) return isFinite(value);
+		if (typeIs(value, "string")) return value.size() <= SETTINGS_LIMITS.stringLength;
+		if (!typeIs(value, "table")) return true;
+		if (depth > SETTINGS_LIMITS.depth) return false;
+
+		let entries = 0;
+		for (const [key, child] of pairs(value)) {
+			entries++;
+			if (entries > SETTINGS_LIMITS.tableEntries) return false;
+			if (!fits(key, depth + 1) || !fits(child, depth + 1)) return false;
+		}
+		return true;
+	};
+
+	return fits(settings, 0);
+};
 
 @injectable
 export class PlayerDataController extends Component {
@@ -27,15 +62,44 @@ export class PlayerDataController extends Component {
 	) {
 		super();
 
-		this.event.subscribe(playerRemotes.updateSettings.invoked, (p, arg) => this.updateSetting(arg));
+		this.event.subscribe(playerRemotes.updateSettings.invoked, (p, arg) => {
+			this.updateSetting(this.withoutSpawnName(p, arg));
+		});
 		this.event.subscribe(playerRemotes.updateData.invoked, (p, arg) => this.updateData(arg));
 		playerRemotes.fetchData.subscribe(() => this.fetchSettings());
 	}
 
-	// TODO: unbounded. stripMisplacedScalars passes unknown keys through and each request merges onto the stored row,
-	// so a client can grow its settings until saves fail. Decided: cap the merged row (string <= 1000 chars, <= 500
-	// entries per table, depth <= 8, <= 5000 values in total) and drop undeclared keys outside the open-ended maps
-	// (volumes, keybind overrides, window/touch positions, destructibles, mapUnload).
+	private spawnNamings = 0;
+	/** Holds back the custom spawn's name, which is saved once Roblox's text filter has answered */
+	private withoutSpawnName(player: Player, config: PlayerUpdateSettingsRequest): PlayerUpdateSettingsRequest {
+		if (!t.typeCheck(config, spawnNameUpdate)) return config;
+
+		const { customSpawn } = config.interface;
+		const naming = ++this.spawnNamings;
+		if (customSpawn.name === "") return config;
+
+		task.spawn(() => {
+			const [ok, filtered] = pcall(() =>
+				TextService.FilterStringAsync(
+					customSpawn.name.sub(1, SETTINGS_LIMITS.stringLength),
+					player.UserId,
+				).GetNonChatStringForUserAsync(player.UserId),
+			);
+			if (!ok) $warn(`Could not filter a spawn name of ${player.UserId}: ${filtered}`);
+			// a later name, or the spawn's removal, came in while the filter ran
+			if (naming !== this.spawnNamings || this.isDestroyed()) return;
+
+			const name = ok ? filtered : "";
+			this.updateSetting({ interface: { customSpawn: { name } } });
+			CustomRemotes.customSpawnNamed.send(player, name);
+		});
+
+		const held = { ...config.interface, customSpawn: { ...customSpawn, name: "" } };
+		return { ...(config as PlayerUpdateSettingsRequest), interface: held };
+	}
+
+	// TODO: drop undeclared keys outside the open-ended maps (volumes, keybind overrides, window/touch positions,
+	// mapUnload); the merged row's size is capped below.
 	private updateSetting(config: PlayerUpdateSettingsRequest): Response {
 		// ignore if the client sent something other than a settings table
 		if (!typeIs(config, "table")) return { success: false, message: "Invalid settings" };
@@ -45,10 +109,12 @@ export class PlayerDataController extends Component {
 		const newPlayerData: PlayerDatabaseData = {
 			...playerData,
 			settings: Objects.deepCombine(
-				playerData.settings ?? {},
+				// without a version the next load would run old upgrades over it
+				playerData.settings ?? ({ version: PlayerConfigUpdater.currentVersion } as Partial<PlayerConfig>),
 				Config.stripMisplacedScalars(config, PlayerConfigDefinition),
 			),
 		};
+		if (!isWithinSettingsLimits(newPlayerData.settings)) return { success: false, message: "Invalid settings" };
 
 		this.players.set(this.playerId, newPlayerData);
 

@@ -9,7 +9,10 @@ import { RideMode } from "server/modes/RideMode";
 import { CustomRemotes } from "shared/Remotes";
 import type { GameHostBuilder } from "engine/shared/GameHostBuilder";
 import type { PlayModeBase } from "server/modes/PlayModeBase";
-import type { SpawnPosition } from "shared/SpawnPositions";
+import type { MortalityController } from "server/MortalityController";
+import type { SpawnPosition, SpawnSpot } from "shared/SpawnPositions";
+
+type ModeRequest = { readonly mode: PlayModes; readonly pos?: SpawnPosition; readonly spot?: SpawnSpot };
 
 @injectable
 export class PlayModeController extends HostedService {
@@ -23,9 +26,11 @@ export class PlayModeController extends HostedService {
 
 	private readonly playerModes: Record<number, PlayModes | undefined> = {};
 	private readonly remoteRequests = new Map<number, { windowStart: number; count: number }>();
+	/** Mode changes running per player; counted, as a death during a ride start changes the mode inside it */
+	private readonly switching = new Map<number, number>();
 	private readonly modes;
 
-	constructor(@inject ride: RideMode, @inject build: BuildMode) {
+	constructor(@inject ride: RideMode, @inject build: BuildMode, @inject mortality: MortalityController) {
 		super();
 
 		this.modes = {
@@ -35,16 +40,23 @@ export class PlayModeController extends HostedService {
 
 		CustomRemotes.modes.set.subscribe((player, m) => {
 			if (!this.allowRemoteRequest(player)) return { success: false, message: "Too many requests" };
+			if (this.isSwitching(player.UserId)) return { success: false, message: "Still switching modes" };
+			// an unknown mode would skip both transitions and still be recorded as the player's mode
+			if (m !== undefined && !(typeIs(m, "table") && typeIs(m.mode, "string") && m.mode in this.modes)) {
+				return { success: false, message: "Invalid mode" };
+			}
 			return this.changeModeForPlayer(player, m);
 		});
 		Players.PlayerRemoving.Connect((plr) => {
 			delete this.playerModes[plr.UserId];
 			this.remoteRequests.delete(plr.UserId);
+			this.switching.delete(plr.UserId);
 		});
 
 		const initCharacterDeath = async (plr: Player, character: Model) => {
 			(character.WaitForChild("Humanoid") as Humanoid).Died.Once(async () => {
 				const prev = this.getPlayerMode(plr);
+				if (prev === "ride") return mortality.breakBuild(plr);
 				if (prev !== "build" && prev !== undefined) return;
 
 				this.changeModeForPlayer(plr, undefined);
@@ -54,7 +66,11 @@ export class PlayModeController extends HostedService {
 			const char = plr.Character;
 			if (char) initCharacterDeath(plr, char);
 
-			plr.CharacterAdded.Connect((char) => initCharacterDeath(plr, char));
+			plr.CharacterAdded.Connect((char) => {
+				initCharacterDeath(plr, char);
+				// respawned without leaving ride mode; leaving it disarms again
+				if (this.getPlayerMode(plr) === "ride") mortality.arm(plr);
+			});
 		});
 	}
 
@@ -81,7 +97,26 @@ export class PlayModeController extends HostedService {
 		return this.playerModes[playerId];
 	}
 
-	changeModeForPlayer(player: Player, m: { mode: PlayModes; pos?: SpawnPosition } | undefined): Response {
+	/**
+	 * Whether a mode change is running for the player. The mode is recorded only once the transition finishes, and
+	 * ride start yields after moving the build to the spawn point, so meanwhile the recorded mode is stale
+	 */
+	isSwitching(playerId: number): boolean {
+		return (this.switching.get(playerId) ?? 0) > 0;
+	}
+
+	changeModeForPlayer(player: Player, m: ModeRequest | undefined): Response {
+		const id = player.UserId;
+		this.switching.set(id, (this.switching.get(id) ?? 0) + 1);
+		try {
+			return this.switchMode(player, m);
+		} finally {
+			const left = (this.switching.get(id) ?? 1) - 1;
+			if (left > 0) this.switching.set(id, left);
+			else this.switching.delete(id);
+		}
+	}
+	private switchMode(player: Player, m: ModeRequest | undefined): Response {
 		if (m !== undefined && !PlayerUtils.isAlive(player)) {
 			return { success: false, message: "Player is not alive" };
 		}
@@ -100,7 +135,7 @@ export class PlayModeController extends HostedService {
 		if (m) {
 			const transition = this.modes[m.mode];
 			if (transition) {
-				const result = transition.onTransitionFrom(player, prevmode, m?.pos);
+				const result = transition.onTransitionFrom(player, prevmode, m.pos, m.spot);
 				if (!result || !result.success)
 					return (
 						result ?? { success: false, message: `Invalid play mode transition ${prevmode} => ${m?.mode}` }

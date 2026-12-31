@@ -72,6 +72,7 @@ const definition = {
 		},
 		imin: {
 			displayName: "Min Integral border",
+			tooltip: "Both borders at 0 means no limit",
 			types: {
 				number: {
 					config: 0,
@@ -85,6 +86,7 @@ const definition = {
 		},
 		imax: {
 			displayName: "Max Integral border",
+			tooltip: "Both borders at 0 means no limit",
 			types: {
 				number: {
 					config: 0,
@@ -165,11 +167,10 @@ class Logic extends BlockLogic<typeof definition> {
 			const i = componentOf(values.i, axis);
 
 			const banked = legacyNow ? errorCost * dtNow : i * errorCost * dtNow;
-			s.integral = math.clamp(
-				s.integral + banked,
-				componentOf(values.imin, axis),
-				componentOf(values.imax, axis),
-			);
+			const imin = componentOf(values.imin, axis);
+			const imax = componentOf(values.imax, axis);
+			// both borders at 0, the defaults, mean no limit
+			s.integral = imin === 0 && imax === 0 ? s.integral + banked : math.clamp(s.integral + banked, imin, imax);
 
 			// d(SP)/dt is taken as 0, which leaves -d(PV)/dt — hence the reversed subtraction. A raw
 			// difference over a frame carries whatever noise the measurement has; smoothing it is a
@@ -211,11 +212,63 @@ class Logic extends BlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Steering to a target");
+	{
+		article.addHeader("Target, current value and error");
+		article.addBody(
+			"Wire what you measure into <b>Current Value</b> and set where it should be in <b>Target value</b>. <b>Target value</b> minus <b>Current Value</b> is the error.",
+		);
+		article.addBody(
+			"Each logic tick, <b>Output</b> is <b>Proportional</b> × error, plus the integral total, minus <b>Derivative</b> × how fast <b>Current Value</b> is changing per second.",
+		);
+		article.addBody(
+			"Any of these can be a vector. With a vector <b>Target value</b>, each axis gets its own controller, and a number gain applies to all 3 axes.",
+		);
+	}
+	article.addPage("The gains");
+	{
+		article.addHeader("What each gain does");
+		article.addBody(
+			"A gain is a number that sets how strongly one part reacts. All three start at 0, so <b>Output</b> stays 0 until you set at least <b>Proportional</b>.",
+		);
+		article.addBody("<b>Proportional</b> pushes harder the further <b>Current Value</b> is from the target.");
+		article.addBody(
+			"<b>Integral</b> adds up the error over time into the integral total. This removes a steady offset that <b>Proportional</b> alone leaves.",
+		);
+		article.addBody(
+			"<b>Derivative</b> works against fast movement of <b>Current Value</b>, which reduces overshoot. Changing the target does not make it jump.",
+		);
+	}
+	article.addPage("Integral borders");
+	{
+		article.addHeader("Limiting the integral");
+		article.addBody(
+			"The integral total is held between <b>Min Integral border</b> and <b>Max Integral border</b>. With both at 0 (the default), it has no limit.",
+		);
+		article.addBody("Keep the Min border at or below the Max border, or the block burns.");
+		article.addBody("To turn the integral off, set <b>Integral</b> to 0.");
+		article.addBody("The <b>integral</b> output shows the integral total as it is now.");
+		article.addHeader("Integral Behaviour");
+		article.addBody("<b>Integral Behaviour</b> sets how the integral total is built. It is <b>New</b> by default.");
+		article.addBody(
+			"In <b>New</b> mode, each logic tick adds <b>Integral</b> × error × the tick length in seconds to the total. The borders limit how much the total adds to <b>Output</b>, in Output's units.",
+		);
+		article.addBody(
+			"In <b>Legacy</b> mode, the total adds up the error alone and is multiplied by <b>Integral</b> afterwards. The borders limit the total before that multiplication.",
+		);
+		article.addBody(
+			"In <b>Legacy</b> mode, <b>Derivative</b> also reads how fast the error changes instead of <b>Current Value</b>. So a new target makes <b>Output</b> jump.",
+		);
+	}
+});
+
 export const PIDControllerBlock = {
 	...BlockCreation.defaults,
 	id: "pidcontrollerblock",
 	displayName: "PID Controller",
 	description: "Controller: P/I/D - Proportional-Integral-Derivative",
+	page,
 	logic: { definition, ctor: Logic },
 	modelSource: {
 		model: BlockCreation.Model.fAutoCreated("x4GenericLogicBlockPrefab", "PID"),

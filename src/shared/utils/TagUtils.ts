@@ -1,6 +1,7 @@
 export namespace TagUtils {
 	export const allTags = {
 		ANCHORED: "ANCHORED",
+		BUILD_ONLY: "BUILDONLY",
 
 		IMPACT_STRONG: "ImpactStrong",
 		IMPACT_UNBREAKABLE: "ImpactProof",
@@ -22,6 +23,7 @@ export namespace TagUtils {
 		SPECIAL_RADARVIEW: "RADARVIEW",
 
 		MIRROR_REFLECTIVE: "Mirror_Reflective",
+		FLEX_TUBE: "FLEXTUBE",
 	} as const;
 
 	const tagSet: ReadonlySet<string> = asMap(allTags).valuesSet();

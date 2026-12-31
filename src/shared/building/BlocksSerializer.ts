@@ -1,3 +1,4 @@
+import { GameMaterials } from "engine/shared/data/Materials";
 import { JSON } from "engine/shared/fixes/Json";
 import { Objects } from "engine/shared/fixes/Objects";
 import { BlockWireManager } from "shared/blockLogic/BlockWireManager";
@@ -6,6 +7,7 @@ import { BlockManager } from "shared/building/BlockManager";
 import { Config } from "shared/config/Config";
 import { Serializer } from "shared/Serializer";
 import { VectorUtils } from "shared/utils/VectorUtils";
+import type { GameMaterialId } from "engine/shared/data/Materials";
 import type { BlockConfigPart, PlacedBlockConfig } from "shared/blockLogic/BlockConfig";
 import type { BlockLogicTypes } from "shared/blockLogic/BlockLogicTypes";
 import type { BlockConfigRegistry } from "shared/building/BlockConfigRegistrySave";
@@ -44,7 +46,7 @@ interface SerializedBlockBase {
 }
 interface SerializedBlockV0 extends SerializedBlockBase {
 	readonly location: CFrame;
-	readonly material?: Enum.Material | undefined;
+	readonly material?: GameMaterialId | undefined;
 	readonly color?: Color3 | undefined;
 	readonly config?: V1.PlacedBlockConfig | undefined;
 }
@@ -68,19 +70,24 @@ interface SerializedBlockV7 extends ReplaceWith<SerializedBlockV6, { readonly co
 	readonly welds?: BlockWelds;
 	readonly collidable?: boolean;
 }
+interface SerializedBlockV8 extends SerializedBlockV7 {
+	readonly unpainted?: boolean;
+}
+interface SerializedBlockV9 extends SerializedBlockV8 {
+	readonly group?: string;
+}
 
-export type LatestSerializedBlock = SerializedBlockV7;
+export type LatestSerializedBlock = SerializedBlockV9;
 export type LatestSerializedBlocks = SerializedBlocks<LatestSerializedBlock>;
 
-namespace Filter {
+export namespace Filter {
 	const white = Color3.fromRGB(255, 255, 255);
-	const plastic = Enum.Material.Plastic;
 
 	export function deleteDefaultValues(block: Writable<ReplaceWith<LatestSerializedBlock, { config?: {} }>>) {
 		if (block.color?.color === white && block.color.alpha === 1) {
 			delete block.color;
 		}
-		if (block.material === plastic) {
+		if (block.material === GameMaterials.plastic) {
 			delete block.material;
 		}
 		if (block.config && Objects.size(block.config) === 0) {
@@ -88,6 +95,9 @@ namespace Filter {
 		}
 		if (block.connections && Objects.size(block.connections) === 0) {
 			delete block.connections;
+		}
+		if (!block.unpainted) {
+			delete block.unpainted;
 		}
 	}
 
@@ -1015,6 +1025,7 @@ const v25: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV4>, typeo
 						.input[k];
 					if (!def) {
 						$err(`Got nil trying to load key ${k} in block ${block.id}`);
+						return undefined;
 					}
 
 					assert(def.type !== "multikey");
@@ -1609,20 +1620,82 @@ const v34: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockBase>, typ
 	},
 };
 
-// Fix radio receiver id
+// Fix radio receiver id. Fallback switched back to its Fallback value when Value went missing from 2026-05-22, while
+// v35 was current, and kept its last value before that; every save older than v35 predates the change, so its
+// Fallbacks get an unset Fallback value, with which Result keeps Value's last value. A wired Fallback value is left
+// as it is.
 const v35: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockBase>, typeof v34> = {
 	version: 35,
 
 	upgradeFrom(prev: SerializedBlocks<SerializedBlockBase>): SerializedBlocks<SerializedBlockBase> {
+		const keepLastValue = (b: SerializedBlockBase): SerializedBlockBase => {
+			if (b.id !== "fallback") return b;
+
+			const block = b as SerializedBlockV7;
+			if (block.config?.fallback?.type === "wire") return block;
+
+			return {
+				...block,
+				config: {
+					...(block.config ?? {}),
+					fallback: { type: "unset", config: undefined as never },
+				},
+			} as SerializedBlockV7;
+		};
+
 		return {
 			version: this.version,
-			blocks: prev.blocks.map((b): SerializedBlockBase => ({
-				...b,
-				id: b.id === "radioreciever" ? "radioreceiver" : b.id,
-			})),
+			blocks: prev.blocks.map((b): SerializedBlockBase =>
+				keepLastValue({ ...b, id: b.id === "radioreciever" ? "radioreceiver" : b.id }),
+			),
 		};
 	},
 };
+
+// Visual extents in the model's own pivot frame, ignoring the collision box. The auto-created
+// colbox is placed at identity rotation carrying the visual's *local* size (BlockListBuilder), so a
+// rotated visual leaves the colbox axes wrong — PrimaryPart.Size (what SharedBuilding.calculateScale
+// reads) would give the wrong aspect. Projecting each visual part's oriented box onto the pivot axes
+// avoids that.
+const measureVisual = (model: BlockModel): Vector3 => {
+	const pivot = model.GetPivot();
+	let min = Vector3.zero;
+	let max = Vector3.zero;
+	let has = false;
+
+	for (const part of model.GetDescendants()) {
+		if (!part.IsA("BasePart")) continue;
+		const name = part.Name.fullLower();
+		if (name === "colbox" || name === "radarview") continue;
+
+		const rel = pivot.ToObjectSpace(part.CFrame);
+		const h = part.Size.div(2);
+		const r = rel.RightVector;
+		const u = rel.UpVector;
+		const l = rel.LookVector;
+		const ext = new Vector3(
+			math.abs(r.X) * h.X + math.abs(u.X) * h.Y + math.abs(l.X) * h.Z,
+			math.abs(r.Y) * h.X + math.abs(u.Y) * h.Y + math.abs(l.Y) * h.Z,
+			math.abs(r.Z) * h.X + math.abs(u.Z) * h.Y + math.abs(l.Z) * h.Z,
+		);
+		const lo = rel.Position.sub(ext);
+		const hi = rel.Position.add(ext);
+
+		if (!has) {
+			min = lo;
+			max = hi;
+			has = true;
+		} else {
+			min = min.Min(lo);
+			max = max.Max(hi);
+		}
+	}
+
+	return max.sub(min);
+};
+
+/** customData key: the deprecated block id a block was converted from (v36), whose weld regions it keeps (PlotWelder) */
+export const convertedFromKey = "convertedFrom";
 
 // rescale deprecated elongated variants (beam/wedge/tetra/cornerwedge Nx1 & 1xN) onto their 1x1 base.
 // the scale is measured from the retained prefabs at load, so the length axis is never hardcoded.
@@ -1680,48 +1753,6 @@ const v36: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV7>, typeo
 			halfcylinder2x2: "halfcylinder1x1",
 		};
 
-		// Visual extents in the model's own pivot frame, ignoring the collision box. The auto-created
-		// colbox is placed at identity rotation carrying the visual's *local* size (BlockListBuilder), so a
-		// rotated visual leaves the colbox axes wrong — PrimaryPart.Size (what SharedBuilding.calculateScale
-		// reads) would give the wrong aspect. Projecting each visual part's oriented box onto the pivot axes
-		// avoids that.
-		const measureVisual = (model: BlockModel): Vector3 => {
-			const pivot = model.GetPivot();
-			let min = Vector3.zero;
-			let max = Vector3.zero;
-			let has = false;
-
-			for (const part of model.GetDescendants()) {
-				if (!part.IsA("BasePart")) continue;
-				const name = part.Name.fullLower();
-				if (name === "colbox" || name === "radarview") continue;
-
-				const rel = pivot.ToObjectSpace(part.CFrame);
-				const h = part.Size.div(2);
-				const r = rel.RightVector;
-				const u = rel.UpVector;
-				const l = rel.LookVector;
-				const ext = new Vector3(
-					math.abs(r.X) * h.X + math.abs(u.X) * h.Y + math.abs(l.X) * h.Z,
-					math.abs(r.Y) * h.X + math.abs(u.Y) * h.Y + math.abs(l.Y) * h.Z,
-					math.abs(r.Z) * h.X + math.abs(u.Z) * h.Y + math.abs(l.Z) * h.Z,
-				);
-				const lo = rel.Position.sub(ext);
-				const hi = rel.Position.add(ext);
-
-				if (!has) {
-					min = lo;
-					max = hi;
-					has = true;
-				} else {
-					min = min.Min(lo);
-					max = max.Max(hi);
-				}
-			}
-
-			return max.sub(min);
-		};
-
 		const scaleCache = new Map<string, Vector3>();
 		const scaleFor = (oldId: string, base: string) =>
 			scaleCache.getOrSet(oldId, () => {
@@ -1748,6 +1779,7 @@ const v36: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV7>, typeo
 				...block,
 				id: base as BlockId,
 				scale: (block.scale ?? Vector3.one).mul(scale),
+				customData: { ...(block.customData ?? {}), [convertedFromKey]: block.id },
 			};
 		};
 
@@ -1789,14 +1821,30 @@ const v37: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV7>, typeo
 	},
 };
 
-// the PID integral gain moved inside the integral, so a saved controller keeps the behaviour it was tuned
-// against. Newly placed ones take the definition default instead, which is the new one.
+const jetIds = new ReadonlySet(["jetenginecivil", "jetenginemilitary", "jetenginemilitaryold"]);
+
+// v38 keeps two behaviours saved builds were made with:
+// - The PID integral gain moved inside the integral, so a saved controller keeps the behaviour it was tuned against.
+//   Newly placed ones take the definition default instead, which is the new one.
+// - Exhaust wash (wings behind a jet take its thrust) came in while v38 was current, so every save from before v38
+//   predates it and its jets stay undeflected.
 const v38: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV7>, typeof v37> = {
 	version: 38,
 
 	upgradeFrom(prev: SerializedBlocks<SerializedBlockV7>): SerializedBlocks<SerializedBlockV7> {
+		const keepJetThrust = (block: SerializedBlockV7): SerializedBlockV7 => {
+			if (!jetIds.has(block.id)) return block;
+
+			return {
+				...block,
+				config: {
+					...(block.config ?? {}),
+					deflectable: { type: "bool", config: false } as PlacedBlockConfig[string],
+				},
+			};
+		};
 		const update = (block: SerializedBlockV7): SerializedBlockV7 => {
-			if (block.id !== "pidcontrollerblock") return block;
+			if (block.id !== "pidcontrollerblock") return keepJetThrust(block);
 
 			return {
 				...block,
@@ -1839,10 +1887,405 @@ const v39: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV7>, typeo
 	},
 };
 
+/** customData key: the block's weld regions scale as they did before v40 (PlotWelder) */
+export const legacyWeldRegionsKey = "legacyWeldRegions";
+
+// gyroscope follow modes whose turned-off axes were aligned (Follow Angle) or held at 0 (Camera, Cursor) before they
+// were left free; Velocity Angle did not change
+const legacyGyroModes: { readonly [k in string]?: string } = {
+	followAngle: "followAngleLegacy",
+	followCamera: "followCameraLegacy",
+	followCursor: "followCursorLegacy",
+};
+const gyroAxisKeys = ["angleXEnabled", "angleYEnabled", "angleZEnabled"] as const;
+
+// v40 keeps two behaviours saved builds were made with:
+// - The borders of automatic and basic-shape weld regions now stay put when a block is scaled up, which changes which
+//   blocks touch. Scaled blocks already saved keep the regions, and so the welds, they were built with; at scale 1
+//   both give the same regions, so those are left alone.
+// - Gyroscopes now leave an axis with Update Angle off free. One saved with any switch off, or wired (it can turn off
+//   mid-ride), moves to the legacy version of its mode; with every switch on both behave the same.
+const v40: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV7>, typeof v39> = {
+	version: 40,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV7>): SerializedBlocks<SerializedBlockV7> {
+		const keepWeldRegions = (block: SerializedBlockV7): SerializedBlockV7 => {
+			const scale = block.scale;
+			if (!scale || (scale.X === 1 && scale.Y === 1 && scale.Z === 1)) return block;
+
+			return { ...block, customData: { ...(block.customData ?? {}), [legacyWeldRegionsKey]: true } };
+		};
+		const keepGyroAxes = (block: SerializedBlockV7): SerializedBlockV7 => {
+			if (block.id !== "gyroscope") return block;
+
+			const config = block.config ?? {};
+			// a missing switch is its default, on
+			const allOn = gyroAxisKeys.every((k) => {
+				const value = config[k];
+				return value === undefined || (value.type === "bool" && value.config === true);
+			});
+			if (allOn) return block;
+
+			// a missing mode is its default, Follow Camera
+			const legacyMode = legacyGyroModes[(config.gyroMode?.config as string | undefined) ?? "followCamera"];
+			if (legacyMode === undefined) return block;
+
+			return {
+				...block,
+				config: { ...config, gyroMode: { type: "enum", config: legacyMode } as PlacedBlockConfig[string] },
+			};
+		};
+
+		return {
+			version: this.version,
+			blocks: prev.blocks.map((block) => keepGyroAxes(keepWeldRegions(block))),
+		};
+	},
+};
+
+// added unpainted: a block placed without paint, which keeps its model's colors and materials; saves before this have
+// none, and keep loading as white plastic
+const v41: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV8>, typeof v40> = {
+	version: 41,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV7>): SerializedBlocks<SerializedBlockV8> {
+		return { version: this.version, blocks: prev.blocks };
+	},
+};
+
+// AESA Directions moved from a frame turned -90° about X onto the radar's own axes, the ones its Offsets and the Radar
+// Section use, so a saved (x, y, z) is now (x, z, -y). A typed-in Direction is rotated in place. A wired one gets a
+// Vector3 Rearrange (XZY) and a Multiply by (1, 1, -1) between it and its source. Both sit inside the radar's base slab
+// (Body, 2×0.5×2, centred 0.25 below the pivot), where they are out of sight and their weld regions still meet the
+// radar's (measured in Studio: a double block at 0.8×0.4×0.8 no longer welds); anything inside the radar is closer than
+// its beams start.
+const aesaDirections = ["dir1", "dir2", "dir3", "dir4"] as const;
+const aesaRearrangeScale = new Vector3(0.6, 0.4, 0.9);
+const aesaMultiplyScale = new Vector3(0.9, 0.4, 0.9);
+const aesaConverterOffset = new Vector3(0, -0.25, 0);
+const v42: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV8>, typeof v41> = {
+	version: 42,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV8>): SerializedBlocks<SerializedBlockV8> {
+		type Entry = PlacedBlockConfig[string];
+		const rotated = (entry: Entry | undefined): Entry | undefined => {
+			if (!entry || !typeIs(entry.config, "Vector3")) return entry;
+
+			const v = entry.config;
+			return { ...entry, config: new Vector3(v.X, v.Z, -v.Y) } as Entry;
+		};
+		const wire = (from: BlockUuid, output: string, prevConfig: Entry | undefined): Entry =>
+			({
+				type: "wire",
+				config: { blockUuid: from, connectionName: output as BlockConnectionName, prevConfig },
+			}) as Entry;
+
+		const blocks: SerializedBlockV8[] = [];
+		for (const block of prev.blocks) {
+			if (block.id !== "aesaradar") {
+				blocks.push(block);
+				continue;
+			}
+
+			const config: Record<string, Entry> = { ...(block.config ?? {}) };
+			const radarScale = block.scale ?? Vector3.one;
+			const location = block.location.mul(new CFrame(radarScale.mul(aesaConverterOffset)));
+			for (const dir of aesaDirections) {
+				const entry = config[dir];
+				if (!entry) continue;
+				if (entry.type !== "wire") {
+					config[dir] = rotated(entry)!;
+					continue;
+				}
+
+				const source = entry.config as BlockLogicTypes.WireValue;
+				const rearrange = `${block.uuid}-${dir}-rearrange` as BlockUuid;
+				const multiply = `${block.uuid}-${dir}-multiply` as BlockUuid;
+				blocks.push({
+					id: "vec3rearrange" as BlockId,
+					uuid: rearrange,
+					location,
+					scale: radarScale.mul(aesaRearrangeScale),
+					collidable: false,
+					config: {
+						input: wire(source.blockUuid, source.connectionName, undefined),
+						order: { type: "enum", config: "xzy" } as Entry,
+					},
+				});
+				blocks.push({
+					id: "mul" as BlockId,
+					uuid: multiply,
+					location,
+					scale: radarScale.mul(aesaMultiplyScale),
+					collidable: false,
+					config: {
+						value1: wire(rearrange, "result", undefined),
+						value2: { type: "vector3", config: new Vector3(1, 1, -1) } as Entry,
+					},
+				});
+				config[dir] = wire(multiply, "result", rotated(source.prevConfig));
+			}
+
+			blocks.push({ ...block, config: config as PlacedBlockConfig });
+		}
+
+		return { version: this.version, blocks };
+	},
+};
+
+// added group: the name of the block group a block belongs to; saves before this have none
+const v43: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV9>, typeof v42> = {
+	version: 43,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV8>): SerializedBlocks<SerializedBlockV9> {
+		return { version: this.version, blocks: prev.blocks };
+	},
+};
+
+// Glider Parachute was renamed Paraglider
+const v44: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV9>, typeof v43> = {
+	version: 44,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV9>): SerializedBlocks<SerializedBlockV9> {
+		const update = (block: SerializedBlockV9): SerializedBlockV9 =>
+			block.id === "gliderparachute" ? { ...block, id: "paraglider" as BlockId } : block;
+
+		return { version: this.version, blocks: prev.blocks.map(update) };
+	},
+};
+
+// the shafts' weld regions now keep their thickness along the shaft's length (weldBorderAxis) instead of stretching
+// with it, so two stretched shafts with a gap between them no longer weld. Scaled shafts already saved keep the
+// regions, and so the welds, they were built with, as v40 does for the basic shapes
+const legacyWeldShafts: ReadonlySet<string> = new Set(["shaft", "driveshaft", "bearingshaft", "bracedshaft"]);
+const v45: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV9>, typeof v44> = {
+	version: 45,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV9>): SerializedBlocks<SerializedBlockV9> {
+		const update = (block: SerializedBlockV9): SerializedBlockV9 => {
+			if (!legacyWeldShafts.has(block.id)) return block;
+
+			const scale = block.scale;
+			if (!scale || (scale.X === 1 && scale.Y === 1 && scale.Z === 1)) return block;
+
+			return { ...block, customData: { ...(block.customData ?? {}), [legacyWeldRegionsKey]: true } };
+		};
+
+		return { version: this.version, blocks: prev.blocks.map(update) };
+	},
+};
+
+// a button now holds Pressed true while held; buttons already saved keep the one-tick press they were built with
+const singleImpulseButtons: ReadonlySet<string> = new Set(["button", "squarebutton"]);
+const v46: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV9>, typeof v45> = {
+	version: 46,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV9>): SerializedBlocks<SerializedBlockV9> {
+		const update = (block: SerializedBlockV9): SerializedBlockV9 => {
+			if (!singleImpulseButtons.has(block.id)) return block;
+
+			const singleImpulse = { type: "bool", config: true } as PlacedBlockConfig[string];
+			return { ...block, config: { ...(block.config ?? {}), singleImpulse } };
+		};
+
+		return { version: this.version, blocks: prev.blocks.map(update) };
+	},
+};
+
+/** customData key: the block keeps the weld regions its asset had before v47 (`WeldRegionsV46`, PlotWelder) */
+export const weldRegionsV46Key = "weldRegionsV46";
+
+// these wheels' hub regions now reach their axle faces, so a block placed flush against the hub welds. Wheels already
+// saved keep the regions, and so the welds, they were built with, as v40 and v45 do
+const weldRegionsV46Wheels: ReadonlySet<string> = new Set([
+	"militarywheelleft",
+	"militarywheelright",
+	"semitruckwheel",
+	"steelie",
+	"aircraftwheel",
+	"smallnewtrainwheel",
+]);
+const v47: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV9>, typeof v46> = {
+	version: 47,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV9>): SerializedBlocks<SerializedBlockV9> {
+		const update = (block: SerializedBlockV9): SerializedBlockV9 => {
+			if (!weldRegionsV46Wheels.has(block.id)) return block;
+			return { ...block, customData: { ...(block.customData ?? {}), [weldRegionsV46Key]: true } };
+		};
+
+		return { version: this.version, blocks: prev.blocks.map(update) };
+	},
+};
+
+// painted glass is no longer made 0.3 see-through whatever its color's alpha; saved glass with an opaque color gets
+// that see-through as its alpha, so it looks as it was built
+const v48: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV9>, typeof v47> = {
+	version: 48,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV9>): SerializedBlocks<SerializedBlockV9> {
+		const update = (block: SerializedBlockV9): SerializedBlockV9 => {
+			if (block.unpainted || block.material === undefined) return block;
+			if (GameMaterials.get(block.material).engine !== Enum.Material.Glass) return block;
+
+			const color = block.color ?? { color: Color3.fromRGB(255, 255, 255), alpha: 1 };
+			if (color.alpha < 0.99) return block;
+
+			return { ...block, color: { color: color.color, alpha: 0.7 } };
+		};
+
+		return { version: this.version, blocks: prev.blocks.map(update) };
+	},
+};
+
+// Flipbook Layout moved from the Particle Creator to the Particle Flipbook block. A Creator whose Layout is not None
+// gets a Flipbook block holding it, and every block wired to the Creator's particle is wired to the Flipbook's instead.
+// As in v42, the new block sits inside the Creator: the Flipbook's body (1×0.7×2) lies within the Creator's
+// (4×0.7×4) at the same pivot, and at 0.8 height its top plate stays under the Creator's
+const flipbookScale = new Vector3(1, 0.8, 1);
+const v49: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV9>, typeof v48> = {
+	version: 49,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV9>): SerializedBlocks<SerializedBlockV9> {
+		type Entry = PlacedBlockConfig[string];
+		const wireOf = (entry: Entry | undefined) =>
+			entry?.type === "wire" ? (entry.config as BlockLogicTypes.WireValue) : undefined;
+
+		const flipbooks = new Map<BlockUuid, BlockUuid>();
+		for (const block of prev.blocks) {
+			if (block.id !== "particlecreator") continue;
+
+			const layout = block.config?.["flipbookLayout"];
+			if (!layout || (layout.type !== "wire" && layout.config === "None")) continue;
+			flipbooks.set(block.uuid, `${block.uuid}-flipbook` as BlockUuid);
+		}
+
+		const blocks: SerializedBlockV9[] = [];
+		for (const block of prev.blocks) {
+			if (block.id === "particlecreator" && block.config?.["flipbookLayout"] !== undefined) {
+				const { flipbookLayout: layout, ...config } = block.config as Record<string, Entry>;
+				blocks.push({ ...block, config: config as PlacedBlockConfig });
+
+				const flipbook = flipbooks.get(block.uuid);
+				if (!flipbook) continue;
+
+				blocks.push({
+					id: "particleflipbook" as BlockId,
+					uuid: flipbook,
+					location: block.location,
+					scale: (block.scale ?? Vector3.one).mul(flipbookScale),
+					collidable: false,
+					config: {
+						particle: {
+							type: "wire",
+							config: { blockUuid: block.uuid, connectionName: "output" as BlockConnectionName },
+						} as Entry,
+						flipbookLayout: layout,
+					},
+				});
+				continue;
+			}
+
+			if (!block.config) {
+				blocks.push(block);
+				continue;
+			}
+
+			let config: Record<string, Entry> | undefined;
+			for (const [key, entry] of pairs(block.config)) {
+				const wire = wireOf(entry);
+				if (!wire || wire.connectionName !== "output") continue;
+
+				const flipbook = flipbooks.get(wire.blockUuid);
+				if (!flipbook) continue;
+
+				config ??= { ...block.config };
+				config[key] = { ...entry, config: { ...wire, blockUuid: flipbook } } as Entry;
+			}
+			blocks.push(config ? { ...block, config: config as PlacedBlockConfig } : block);
+		}
+
+		return { version: this.version, blocks };
+	},
+};
+
+// the Synthesizer's Clear input is gone, as the Laser erases its line. The Flight Controller's W, S, A and D now pitch
+// and roll by hand; one already saved keeps the keys it was built with, and leaves the new inputs without any
+const flightKeysV49: PlacedBlockConfig = {
+	throttleInput: {
+		type: "number",
+		config: 0,
+		controlConfig: {
+			enabled: true,
+			startValue: 0,
+			mode: {
+				type: "smooth",
+				instant: { mode: "onRelease" },
+				smooth: { speed: 20, mode: "stopOnRelease" },
+			},
+			keys: [
+				{ key: "W", value: 100 },
+				{ key: "S", value: 0 },
+				{ key: "LeftShift", value: 100 },
+				{ key: "LeftControl", value: 0 },
+			],
+		},
+	},
+	yawInput: {
+		type: "number",
+		config: 0,
+		controlConfig: {
+			enabled: true,
+			startValue: 0,
+			mode: {
+				type: "instant",
+				instant: { mode: "onRelease" },
+				smooth: { speed: 200, mode: "resetOnRelease" },
+			},
+			keys: [
+				{ key: "D", value: 100 },
+				{ key: "A", value: -100 },
+			],
+		},
+	},
+};
+const noFlightKeys = {
+	type: "number",
+	config: 0,
+	controlConfig: {
+		enabled: false,
+		startValue: 0,
+		mode: {
+			type: "instant",
+			instant: { mode: "onRelease" },
+			smooth: { speed: 200, mode: "resetOnRelease" },
+		},
+		keys: [],
+	},
+} as const satisfies PlacedBlockConfig[string];
+const v50: UpgradableBlocksSerializer<SerializedBlocks<SerializedBlockV9>, typeof v49> = {
+	version: 50,
+
+	upgradeFrom(prev: SerializedBlocks<SerializedBlockV9>): SerializedBlocks<SerializedBlockV9> {
+		const update = (block: SerializedBlockV9): SerializedBlockV9 => {
+			if (block.id === "flightcontroller") {
+				const added = { pitchInput: noFlightKeys, rollInput: noFlightKeys };
+				return { ...block, config: { ...flightKeysV49, ...block.config, ...added } as PlacedBlockConfig };
+			}
+			if (block.id !== "synthesizer" || block.config?.["clear"] === undefined) return block;
+
+			const { clear, ...config } = block.config as Record<string, PlacedBlockConfig[string]>;
+			return { ...block, config: config as PlacedBlockConfig };
+		};
+
+		return { version: this.version, blocks: prev.blocks.map(update) };
+	},
+};
+
 const versions = [
 	...([v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20] as const),
 	...([v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v35, v36, v37] as const),
-	...([v38, v39] as const),
+	...([v38, v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50] as const),
 ] as const;
 const current = versions[versions.size() - 1] as typeof versions extends readonly [...unknown[], infer T] ? T : never;
 
@@ -1852,7 +2295,7 @@ const getVersion = (version: number) => versions.find((v) => v.version === versi
 export namespace BlocksSerializer {
 	export type JsonSerializedBlocks = SerializedBlocks<JsonBlock>;
 	type JsonBlock = ReplaceWith<
-		Omit<LatestSerializedBlock, "location" | "color" | "material" | "scale">,
+		Omit<LatestSerializedBlock, "location" | "color" | "material" | "scale" | "unpainted" | "group">,
 		{
 			readonly loc: SerializedCFrame;
 			readonly mat: SerializedEnum | undefined;
@@ -1860,6 +2303,8 @@ export namespace BlocksSerializer {
 			readonly scl: string | undefined;
 			readonly wld: string | undefined;
 			readonly cld: boolean | undefined;
+			readonly upt: boolean | undefined;
+			readonly grp: string | undefined;
 		}
 	>;
 
@@ -1877,6 +2322,18 @@ export namespace BlocksSerializer {
 		};
 	}
 
+	/** The plot as it goes into a save: without the settings of `volatile` blocks */
+	export function serializeForSave(
+		plot: ReadonlyPlot,
+		blockList: BlockList,
+	): SerializedBlocks<LatestSerializedBlock> {
+		const save = serializeToObject(plot);
+		return {
+			...save,
+			blocks: save.blocks.map((b) => (blockList.blocks[b.id]?.volatile ? { ...b, config: undefined } : b)),
+		};
+	}
+
 	export function objectToJson(slot: LatestSerializedBlocks): JsonSerializedBlocks {
 		const fix = (block: LatestSerializedBlock): JsonBlock => {
 			return {
@@ -1888,10 +2345,12 @@ export namespace BlocksSerializer {
 
 				loc: Serializer.CFrameSerializer.serialize(block.location),
 				col: block.color && Serializer.Color4Serializer.serialize(block.color),
-				mat: block.material && Serializer.EnumMaterialSerializer.serialize(block.material),
+				mat: block.material && Serializer.MaterialSerializer.serialize(block.material),
 				scl: block.scale && JSON.serialize(block.scale),
 				wld: block.welds && JSON.serialize(block.welds),
 				cld: block.collidable,
+				upt: block.unpainted,
+				grp: block.group,
 			};
 		};
 
@@ -1900,6 +2359,11 @@ export namespace BlocksSerializer {
 			blocks: slot.blocks.map(fix),
 			savedAt: slot.savedAt,
 		};
+	}
+
+	// a block model's visual size in its own pivot frame, as the 1xN migration (v36) measures it
+	export function visualSize(model: BlockModel): Vector3 {
+		return measureVisual(model);
 	}
 
 	export function upgradeSave(data: SerializedBlocks<SerializedBlockBase>, blockList: BlockList) {
@@ -1927,10 +2391,12 @@ export namespace BlocksSerializer {
 
 				location: Serializer.CFrameSerializer.deserialize(block.loc),
 				color: block.col ? Serializer.Color4Serializer.deserialize(block.col) : undefined,
-				material: block.mat ? Serializer.EnumMaterialSerializer.deserialize(block.mat) : undefined,
+				material: block.mat ? Serializer.MaterialSerializer.deserialize(block.mat) : undefined,
 				scale: block.scl ? JSON.deserialize(block.scl) : undefined,
 				welds: block.wld ? JSON.deserialize(block.wld) : undefined,
 				collidable: block.cld,
+				unpainted: block.upt,
+				group: block.grp,
 			};
 		};
 
@@ -1973,13 +2439,15 @@ export namespace BlocksSerializer {
 			location: buildingCenter.ToWorldSpace(blockData.location),
 
 			color: blockData.color ?? { color: Color3.fromRGB(255, 255, 255), alpha: 1 },
-			material: blockData.material ?? Enum.Material.Plastic,
+			material: blockData.material ?? GameMaterials.plastic,
 			config: blockData.config,
 			customData: blockData.customData,
 			uuid: blockData.uuid,
 			scale: blockData.scale,
 			welds: blockData.welds,
 			collidable: blockData.collidable,
+			unpainted: blockData.unpainted,
+			group: blockData.group,
 		};
 	}
 }

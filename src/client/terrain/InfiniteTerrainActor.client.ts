@@ -80,7 +80,7 @@ if (actor) {
 	const ready = actor.WaitForChild("Ready") as BindableEvent;
 
 	// eslint-disable-next-line prettier/prettier
-	actor.BindToMessageParallel("load", (chunkX: number, chunkZ: number, loadFoliage: boolean, snowOnly: boolean, generatorName: string) => {
+	actor.BindToMessageParallel("load", (chunkX: number, chunkZ: number, loadFoliage: boolean, snowOnly: boolean, generatorName: string, noWater: boolean) => {
 			const generator = generators[generatorName] ?? generators.Default;
 			const startX = chunkX * chunkSize;
 			const startZ = chunkZ * chunkSize;
@@ -341,6 +341,7 @@ if (actor) {
 								materials[x][y][z] = material;
 								occupancys[x][y][z] = occupancy;
 							} else {
+								if (noWater) continue;
 								const occupancy = terrainData.waterHeight / 4 - yHeight;
 								if (occupancy <= 0) {
 									continue;
@@ -401,17 +402,17 @@ if (actor) {
 		const endZ = startZ + chunkSize - 1;
 
 		const region = new Region3(
-			new Vector3(startX * 4, -300, startZ * 4),
-			new Vector3(endX * 4 + 4, 500, endZ * 4 + 4),
+			new Vector3(startX * 4, -1000 + GameDefinitions.HEIGHT_OFFSET, startZ * 4),
+			new Vector3(endX * 4 + 4, 2000 + GameDefinitions.HEIGHT_OFFSET, endZ * 4 + 4),
 		);
 
-		if (math.min(region.Size.X, region.Size.Y, region.Size.Z) <= 0) {
-			return;
-		}
+		// written as > so a NaN size, which math.min can drop and which fails every comparison, is refused too
+		const size = region.Size;
+		if (!(size.X > 0 && size.Y > 0 && size.Z > 0)) return;
 
 		debug.profilebegin("InfiniteTerrainActor - Unload");
 		terrain.FillBlock(region.CFrame, region.Size, Enum.Material.Air);
-		terrain.FindFirstChild(chunkX + "," + chunkZ)?.Destroy();
+		foliageFolder.FindFirstChild(chunkX + "," + chunkZ)?.Destroy();
 		debug.profileend();
 	});
 

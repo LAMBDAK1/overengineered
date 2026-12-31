@@ -1,4 +1,5 @@
 import { HelpParallax } from "client/gui/help/HelpParallax";
+import { Highlighter } from "client/gui/popup/ide/highlighter/Highlighter";
 import { Control } from "engine/client/gui/Control";
 import { Interface } from "engine/client/gui/Interface";
 import { ancestry } from "engine/client/gui/WindowGeometry";
@@ -106,6 +107,15 @@ const comboKeys = (combos: readonly KeyCombination[], inputType: InputType): rea
 
 	return combo.map(keyName);
 };
+/** The keys of the player's current binding for a keybind action on their device; undefined for an unknown action */
+export const bindingKeys = (
+	action: string,
+	overrides: PlayerConfig["keybinds"]["overrides"],
+	inputType: InputType,
+): readonly string[] | undefined => {
+	const keys = overrides[action] ?? Keybinds.definitions.get(action)?.keys;
+	return keys && comboKeys(keys, inputType);
+};
 /** Where rounded key blocks cannot be laid out (headers, captions), highlighted inline spans stand in */
 const inlineKeys = (keys: readonly string[]) =>
 	keys
@@ -128,6 +138,7 @@ export type HelpArticleDefinition = ScrollingFrame & {
 		readonly Caption: TextLabel;
 	};
 	readonly ButtonTemplate: TextButton;
+	readonly CodeTemplate: TextBox;
 	/** A body line laid out word by word, so each key can be its own rounded block */
 	readonly FlowTemplate: FlowDefinition;
 };
@@ -154,6 +165,9 @@ const clone = <T extends GuiObject>(instance: T): T => {
 	return clone;
 };
 
+/** 75 characters of ordinary prose, the width a line of help text is capped at */
+const lineSample = "Wire a key to the motor, then press it in ride mode to see the wheels turn.";
+
 /** Above the StepLabel and PageTitle, which keep their own orders from the template */
 const firstBlockOrder = 100;
 
@@ -173,29 +187,47 @@ type TextBlock =
 	  };
 
 /**
- * A help article: one or more pages, written in the subclass constructor with {@link addPage} followed by that page's
- * {@link addHeader}, {@link addBody} and {@link addImage} calls, the way a settings page is written with `addCategory`
- * and `addLine`. Every block is built up front; showing a page only changes which blocks are visible.
+ * A help article: one or more pages, written in the subclass constructor (or a block's `page`) with {@link addPage}
+ * followed by that page's {@link addHeader}, {@link addBody} and {@link addImage} calls, the way a settings page is
+ * written with `addCategory` and `addLine`. Every block is built up front; showing a page only changes which blocks are
+ * visible.
  */
 export class HelpArticle extends Control<HelpArticleDefinition> {
 	private readonly pages: Page[] = [];
 	private readonly texts: TextBlock[] = [];
+	private readonly lines: GuiObject[] = [];
+	private lineWidth = 1;
 	private order = firstBlockOrder;
 	private shown?: number;
 
 	constructor(gui: HelpArticleDefinition) {
 		super(gui);
 
+		const sample = clone(gui.BodyTemplate);
+		sample.Visible = false;
+		sample.TextWrapped = false;
+		sample.RichText = false;
+		sample.Text = lineSample;
+		const measureLines = () => {
+			const full = gui.BodyTemplate.AbsoluteSize.X;
+			if (full <= 0) return;
+
+			this.lineWidth = math.min(1, sample.TextBounds.X / full);
+			for (const line of this.lines) this.capWidth(line);
+		};
+		this.event.subscribe(sample.GetPropertyChangedSignal("TextBounds"), measureLines);
+		this.event.subscribe(gui.BodyTemplate.GetPropertyChangedSignal("AbsoluteSize"), measureLines);
+		measureLines();
+
 		this.$onInjectAuto((playerData: PlayerDataStorage) => {
 			const render = () => {
 				const inputType = InputController.inputType.get();
 				const overrides = playerData.config.get().keybinds.overrides;
 				const bindingOf = (action: string): Binding | undefined => {
-					const definition = Keybinds.definitions.get(action);
-					const keys = overrides[action] ?? definition?.keys;
-					if (!keys) return undefined;
+					const shown = bindingKeys(action, overrides, inputType);
+					if (!shown) return undefined;
 
-					const shown = comboKeys(keys, inputType);
+					const definition = Keybinds.definitions.get(action);
 					return {
 						keys: shown,
 						label: `${shown.join(" + ")}: ${definition?.displayPath.join(" › ") ?? action}`,
@@ -231,6 +263,15 @@ export class HelpArticle extends Control<HelpArticleDefinition> {
 	pageCount(): number {
 		return this.pages.size();
 	}
+	/** Every page title and line of text, lowercase, in each input type's wording, tokens reduced to their names */
+	searchText(): string {
+		const parts = this.pages.map((page) => page.title);
+		for (const { text } of this.texts) {
+			if (typeIs(text, "string")) parts.push(text);
+			else for (const [, variant] of pairs(text)) parts.push(variant);
+		}
+		return parts.join("\n").gsub("{%a+:([^}]*)}", "%1")[0].gsub("<[^>]+>", "")[0].lower();
+	}
 
 	showPage(index: number) {
 		const page = this.pages[index];
@@ -243,27 +284,27 @@ export class HelpArticle extends Control<HelpArticleDefinition> {
 		this.shown = index;
 
 		this.gui.CanvasPosition = Vector2.zero;
-		this.gui.StepLabel.Text = `STEP ${index + 1} OF ${this.pages.size()}`;
+		this.gui.StepLabel.Text = `PAGE ${index + 1} OF ${this.pages.size()}`;
 		this.gui.PageTitle.Text = page.title;
 	}
 
-	protected addPage(title: string) {
+	addPage(title: string) {
 		this.pages.push({ title, blocks: [] });
 	}
-	protected addHeader(text: HelpText) {
-		const header = this.addWrapped(clone(this.gui.HeaderTemplate));
+	addHeader(text: HelpText) {
+		const header = this.addLine(this.addWrapped(clone(this.gui.HeaderTemplate)));
 		this.texts.push({ kind: "label", label: this.parent(new Control(header)), text });
 		return header;
 	}
 	/** Rich text. A line naming keybinds is laid out word by word, with each key in its own rounded block. */
-	protected addBody(text: HelpText) {
+	addBody(text: HelpText) {
 		if (!hasTokens(text)) {
-			const body = this.addWrapped(clone(this.gui.BodyTemplate));
+			const body = this.addLine(this.addWrapped(clone(this.gui.BodyTemplate)));
 			this.texts.push({ kind: "label", label: this.parent(new Control(body)), text });
 			return body;
 		}
 
-		const flow = this.addBlock(clone(this.gui.FlowTemplate));
+		const flow = this.addLine(this.addBlock(clone(this.gui.FlowTemplate)));
 		const layout = flow.FindFirstChildOfClass("UIListLayout");
 		if (layout) {
 			const fit = () => fitHeight(flow, layout.AbsoluteContentSize.Y);
@@ -280,21 +321,64 @@ export class HelpArticle extends Control<HelpArticleDefinition> {
 		});
 		return flow;
 	}
-	protected addButton(text: string, action: () => void) {
+	/** Lua source in a read-only box with the code editor's colours */
+	addCode(source: string) {
+		const box = clone(this.gui.CodeTemplate);
+		box.Text = source;
+
+		const fit = () => fitHeight(box, box.TextBounds.Y);
+		this.event.subscribe(box.GetPropertyChangedSignal("TextBounds"), fit);
+		fit();
+		this.onDestroy(Highlighter.highlight(box));
+
+		return this.addBlock(box);
+	}
+	addButton(text: string, action: () => void) {
 		const button = this.addBlock(clone(this.gui.ButtonTemplate));
 		button.Text = text.upper();
 		return this.parent(new Control(button)).addButtonAction(action);
 	}
 	/** A picture built from layers at different depths that shift with the cursor; see {@link HelpParallax} */
-	protected addPreview(config: HelpParallaxConfig, caption?: HelpText) {
+	addPreview(config: HelpParallaxConfig, caption?: HelpText) {
 		const picture = this.addImage(config.background, caption);
 		picture.Caption.ZIndex = picture.ZIndex + config.layers.size() + 1;
 		this.parent(new HelpParallax(picture, config));
 		return picture;
 	}
-	protected addImage(image: number, caption?: HelpText) {
+	/**
+	 * With `aspect` (width / height), the whole image is shown at the page's width instead of cropped to the template;
+	 * with `capped` as well, no taller than the template, centred at its own shape. `rect` shows one part of the image,
+	 * in its pixels, as a cell of a sheet of several pictures
+	 */
+	addImage(
+		image: number,
+		caption?: HelpText,
+		options?: {
+			readonly aspect?: number;
+			readonly capped?: boolean;
+			readonly rect?: { readonly offset: Vector2; readonly size: Vector2 };
+		},
+	) {
+		const slotHeight = this.gui.ImageTemplate.Size.Y.Offset;
 		const picture = this.addBlock(clone(this.gui.ImageTemplate));
 		picture.Image = `rbxassetid://${image}`;
+		if (options?.rect) {
+			picture.ImageRectOffset = options.rect.offset;
+			picture.ImageRectSize = options.rect.size;
+		}
+		const aspect = options?.aspect;
+		if (aspect !== undefined) {
+			picture.ScaleType = Enum.ScaleType.Fit;
+			// a capped picture is narrower than the block, which would show beside it
+			if (options?.capped) picture.BackgroundTransparency = 1;
+			const fit = () => {
+				const [scale] = ancestry(picture);
+				const height = picture.AbsoluteSize.X / aspect;
+				fitHeight(picture, options?.capped ? math.min(height, slotHeight * scale) : height);
+			};
+			this.event.subscribe(picture.GetPropertyChangedSignal("AbsoluteSize"), fit);
+			fit();
+		}
 		picture.Caption.Visible = caption !== undefined;
 		if (caption !== undefined) {
 			this.texts.push({ kind: "label", label: this.parent(new Control(picture.Caption)), text: caption });
@@ -395,6 +479,15 @@ export class HelpArticle extends Control<HelpArticleDefinition> {
 		}
 	}
 
+	private capWidth(line: GuiObject) {
+		const size = line.Size;
+		line.Size = new UDim2(this.lineWidth, 0, size.Y.Scale, size.Y.Offset);
+	}
+	private addLine<T extends GuiObject>(line: T): T {
+		this.lines.push(line);
+		this.capWidth(line);
+		return line;
+	}
 	private addWrapped(label: TextLabel): TextLabel {
 		const fit = () => fitHeight(label, label.TextBounds.Y);
 		this.event.subscribe(label.GetPropertyChangedSignal("TextBounds"), fit);

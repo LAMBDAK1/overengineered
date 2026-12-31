@@ -11,7 +11,7 @@
       <token name="LevelOfDetail">0</token>
       <CoordinateFrame name="ModelMeshCFrame">
         <X>0</X>
-        <Y>0</Y>
+        <Y>48</Y>
         <Z>0</Z>
         <R00>1</R00>
         <R01>0</R01>
@@ -37,6 +37,7 @@
       <BinaryString name="SerializedOverrides">
       </BinaryString>
       <SharedString name="SlimHash">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
+      <SharedString name="SlimNormalizationData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
       <int64 name="SourceAssetId">-1</int64>
       <BinaryString name="Tags"></BinaryString>
       <OptionalCoordinateFrame name="WorldPivotData">
@@ -58,7 +59,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>104.5</X>
-          <Y>-16379.115</Y>
+          <Y>-16331.115</Y>
           <Z>56</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -163,7 +164,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">5</token>
+          <token name="Face">0</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>
@@ -224,7 +225,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">1</token>
+          <token name="Face">4</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>
@@ -285,7 +286,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">0</token>
+          <token name="Face">3</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>
@@ -346,7 +347,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">4</token>
+          <token name="Face">1</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>
@@ -407,7 +408,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">3</token>
+          <token name="Face">2</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>
@@ -468,7 +469,7 @@
             <G>1</G>
             <B>1</B>
           </Color3>
-          <token name="Face">2</token>
+          <token name="Face">5</token>
           <Content name="MetalnessMapContent">
             <null>
             </null>

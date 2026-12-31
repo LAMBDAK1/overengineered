@@ -3,8 +3,10 @@ import { t } from "engine/shared/t";
 import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
 import { inferEnumLogicType } from "shared/blockLogic/BlockLogicTypes";
 import { BlockSynchronizer } from "shared/blockLogic/BlockSynchronizer";
+import { ConfigSequences } from "shared/blockLogic/ConfigSequences";
 import { BlockCreation } from "shared/blocks/BlockCreation";
 import { PublicEffects } from "shared/blocks/PublicEffects";
+import { AssetUtils } from "shared/utils/AssetUtils";
 import type { BlockLogicFullBothDefinitions, InstanceBlockLogicArgs } from "shared/blockLogic/BlockLogic";
 import type { BlockBuilder } from "shared/blocks/Block";
 
@@ -65,6 +67,7 @@ const definition = {
 						max: 1,
 						showAsSlider: true,
 					},
+					sequence: "curve",
 				},
 			},
 		},
@@ -83,7 +86,7 @@ const definition = {
 		},
 		color: {
 			displayName: "Color",
-			types: { color: { config: Colors.white } },
+			types: { color: { config: Colors.white, sequence: "curve" } },
 		},
 		lifetime: {
 			displayName: "Lifetime",
@@ -103,6 +106,7 @@ const definition = {
 			types: {
 				string: {
 					config: "6586510550",
+					imageId: true,
 				},
 			},
 			connectorHidden: true,
@@ -118,7 +122,7 @@ const definition = {
 					elements: {
 						static: {
 							displayName: "Static",
-							tooltip: "Texture length times beam width in size, relative velocity to world is zero",
+							tooltip: "The texture keeps its size and stays still in the world",
 						},
 						stretch: { displayName: "Stretch", tooltip: "Stretches across the entire length of the trail" },
 						wrap: {
@@ -145,31 +149,39 @@ type TracerBlockModel = BlockModel & {
 /** Attachment offset baked into the model, hoisted so it is not rebuilt on every update. */
 const baseCFrame = new CFrame(0.125, 0, 0);
 
-const updateDataType = t.interface({
-	block: t.instance("Model").nominal("blockModel").as<TracerBlockModel>(),
-	enabled: t.boolean,
-	size: t.numberWithBounds(0, 10),
-	length: t.numberWithBounds(0, 10),
-	transparency: t.numberWithBounds(0, 1),
-	lightEmission: t.numberWithBounds(0, 1),
-	lifetime: t.numberWithBounds(0, 20),
-	color: t.color,
-	texture: t.string,
-	textureMode: t.union(
-		t.const("static"), //
-		t.const("stretch"),
-		t.const("wrap"),
-	),
-});
+const updateDataType = t.intersection(
+	t.interface({
+		block: t.instance("Model").nominal("blockModel").as<TracerBlockModel>(),
+		enabled: t.boolean,
+		size: t.numberWithBounds(0, 10),
+		length: t.numberWithBounds(0, 10),
+		transparency: ConfigSequences.tNumber(0, 1),
+		lightEmission: t.numberWithBounds(0, 1),
+		lifetime: t.numberWithBounds(0, 20),
+		color: ConfigSequences.tColor,
+		textureMode: t.union(
+			t.const("static"), //
+			t.const("stretch"),
+			t.const("wrap"),
+		),
+	}),
+	t.partial({ texture: AssetUtils.tId }),
+);
 type UpdateData = t.Infer<typeof updateDataType>;
+
+// fixme: a live client received an update for a tracer with no Emitter (v878 error log); which path removes it is unknown
+const emitterOf = (block: TracerBlockModel) =>
+	block.FindFirstChild("Emitter") as TracerBlockModel["Emitter"] | undefined;
 
 const received = new Set<TracerBlockModel>();
 PublicEffects.register("publicTracers", (shouldStop) => {
 	for (const block of received) {
 		if (!shouldStop(block)) continue;
 
-		block.Emitter.Trail.Enabled = false;
-		block.Emitter.Trail.Clear();
+		const emitter = emitterOf(block);
+		if (!emitter) continue;
+		emitter.Trail.Enabled = false;
+		emitter.Trail.Clear();
 	}
 });
 
@@ -185,22 +197,26 @@ const update = ({
 	texture,
 	textureMode,
 }: UpdateData) => {
+	if (!PublicEffects.isShown("publicTracers", block)) return;
+	const emitter = emitterOf(block);
+	if (!emitter) return;
 	if (!received.has(block)) {
 		received.add(block);
 		block.Destroying.Connect(() => received.delete(block));
 	}
 
-	const trail = block.Emitter.Trail;
+	const trail = emitter.Trail;
 	trail.Enabled = enabled;
-	trail.Transparency = new NumberSequence(transparency, 1); // todo: player determined
+	// a single value keeps the original fade to fully transparent; a configured sequence is used as drawn
+	trail.Transparency = typeIs(transparency, "number") ? new NumberSequence(transparency, 1) : transparency;
 	trail.LightEmission = lightEmission;
-	trail.Color = new ColorSequence(color); // todo: player determined
+	trail.Color = ConfigSequences.toColorSequence(color);
 	trail.Lifetime = lifetime;
-	trail.Texture = `rbxassetid://${texture}`;
+	trail.Texture = texture !== undefined ? AssetUtils.uri(texture) : "";
 	trail.TextureMode = Logic.textureModeLookup[textureMode];
 
-	const attach0 = block.Emitter.Attachment0;
-	const attach1 = block.Emitter.Attachment1;
+	const attach0 = emitter.Attachment0;
+	const attach1 = emitter.Attachment1;
 	attach0.CFrame = baseCFrame.mul(new CFrame(0, 0, size / 2));
 	attach1.CFrame = baseCFrame.mul(new CFrame(0, 0, -size / 2));
 	trail.TextureLength = length;
@@ -239,7 +255,7 @@ export class Logic extends InstanceBlockLogic<typeof definition, TracerBlockMode
 					lightEmission,
 					color,
 					lifetime,
-					texture: textureCache.get(),
+					texture: AssetUtils.idOf(textureCache.get()),
 					textureMode: textureModeCache.get() as UpdateData["textureMode"],
 				};
 				Logic.events.update.sendOrBurn(lastSent, this);

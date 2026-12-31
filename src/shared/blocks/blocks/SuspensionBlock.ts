@@ -1,7 +1,10 @@
 import { Instances } from "engine/shared/fixes/Instances";
+import { t } from "engine/shared/t";
 import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
+import { BlockSynchronizer } from "shared/blockLogic/BlockSynchronizer";
 import { BlockCreation } from "shared/blocks/BlockCreation";
 import { BlockManager } from "shared/building/BlockManager";
+import { BuildingManager } from "shared/building/BuildingManager";
 import type { BlockLogicFullBothDefinitions, InstanceBlockLogicArgs } from "shared/blockLogic/BlockLogic";
 import type { BlockBuilder } from "shared/blocks/Block";
 
@@ -98,8 +101,28 @@ type SuspensionModel = BlockModel & {
 	};
 };
 
+const lookType = t.interface({
+	block: t.instance("Model").nominal("blockModel"),
+	color: t.color,
+	radius: t.numberWithBounds(0, BuildingManager.MaxScale),
+	thickness: t.numberWithBounds(0, BuildingManager.MaxScale),
+});
+
+const events = {
+	look: new BlockSynchronizer("b_spring_look", lookType, ({ block, color, radius, thickness }) => {
+		const spring = block.FindFirstChild("SpringSide")?.FindFirstChild("SpringConstraint");
+		if (!spring?.IsA("SpringConstraint")) return;
+
+		spring.Color = new BrickColor(color);
+		spring.Radius = radius;
+		spring.Thickness = thickness;
+	}),
+} as const;
+
 export type { Logic as SuspensionBlockLogic };
 class Logic extends InstanceBlockLogic<typeof definition, SuspensionModel> {
+	static readonly events = events;
+
 	constructor(block: InstanceBlockLogicArgs) {
 		super(definition, block);
 
@@ -110,11 +133,11 @@ class Logic extends InstanceBlockLogic<typeof definition, SuspensionModel> {
 		const blockScale = BlockManager.manager.scale.get(block.instance) ?? Vector3.one;
 		const scale = math.max(blockScale.X * blockScale.Y * blockScale.Z, 1);
 
-		spring.Radius *= blockScale.findMin();
-		spring.Thickness *= blockScale.findMin();
+		const radius = spring.Radius * blockScale.findMin();
+		const thickness = spring.Thickness * blockScale.findMin();
 
 		this.onkFirstInputs(["constraint", "color"], ({ constraint, color }) => {
-			spring.Color = new BrickColor(color);
+			events.look.sendOrBurn({ block: this.instance, color, radius, thickness }, this);
 			springSide.PrismaticConstraint.Enabled = constraint === "linear";
 		});
 		this.onk(
@@ -126,7 +149,7 @@ class Logic extends InstanceBlockLogic<typeof definition, SuspensionModel> {
 				spring.Stiffness = stiffness * scale;
 				spring.FreeLength = len;
 				spring.MaxLength = len * 2;
-				spring.MinLength = 0.1;
+				spring.MinLength = len * 0.1;
 			},
 		);
 	}
@@ -136,23 +159,51 @@ const immediate = BlockCreation.immediate(definition, (block: SuspensionModel, c
 	Instances.waitForChild(block, "SpringSide", "SpringConstraint");
 	const blockScale = BlockManager.manager.scale.get(block) ?? Vector3.one;
 
-	const spring = block.SpringSide.SpringConstraint;
-	spring.Radius = math.min(blockScale.X, blockScale.Z) * 0.6;
-	spring.Color = new BrickColor(
-		BlockCreation.defaultIfWiredUnset(config?.color, definition.input.color.types.color.config),
-	);
+	events.look.send({
+		block,
+		color: BlockCreation.defaultIfWiredUnset(config?.color, definition.input.color.types.color.config),
+		radius: math.min(blockScale.X, blockScale.Z) * 0.6,
+		thickness: block.SpringSide.SpringConstraint.Thickness,
+	});
+});
+
+const page = BlockCreation.page((article) => {
+	article.addPage("The spring");
+	{
+		article.addHeader("Length");
+		article.addBody(
+			"<b>Free Length</b> is the spring's resting length in studs. It stretches to at most twice that, and compresses down to a tenth of it.",
+		);
+		article.addHeader("Strength");
+		article.addBody("<b>Stiffness</b> sets how hard the spring pushes back when it is squeezed or stretched.");
+		article.addBody("<b>Damping</b> slows the spring's movement, so it bounces less.");
+		article.addBody("<b>Force</b> is the most force the spring can apply.");
+		article.addBody(
+			"Scaling the block up multiplies Stiffness, Damping and Force by how much its volume grew. Scaling it down does not lower them. Free Length follows the block's height scale.",
+		);
+	}
+	article.addPage("Settings");
+	{
+		article.addHeader("Constraint and Color");
+		article.addBody(
+			"<b>Constraint</b>: Linear keeps the spring moving straight along its length. Flexible lets it bend in any direction.",
+		);
+		article.addBody("<b>Color</b> is rounded to the nearest BrickColor.");
+	}
 });
 
 export const SuspensionBlock = {
 	...BlockCreation.defaults,
 	id: "suspensionblock",
+	lagWeight: 1,
 	displayName: "Suspension",
 	description: "Sus pension spring",
+	page,
 
 	search: {
 		aliases: ["sus", "spring"],
 		partialAliases: ["coil"],
 	},
 
-	logic: { definition, ctor: Logic, immediate },
+	logic: { definition, ctor: Logic, events, immediate },
 } as const satisfies BlockBuilder;

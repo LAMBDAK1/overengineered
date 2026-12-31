@@ -12,7 +12,7 @@ import { SharedPlots } from "shared/building/SharedPlots";
 import { Colors } from "shared/Colors";
 import { Config } from "shared/config/Config";
 import { PlayerConfigDefinition } from "shared/config/PlayerConfig";
-import { CustomRemotes } from "shared/Remotes";
+import { CustomRemotes, sendAdminCommand } from "shared/Remotes";
 import { PlayerDataRemotes } from "shared/remotes/PlayerDataRemotes";
 import { SlotsMeta } from "shared/SlotsMeta";
 import type { PlayerDataStorageRemotesPlayer, PlayerDataStorageRemotesSlots } from "shared/remotes/PlayerDataRemotes";
@@ -27,15 +27,19 @@ type PD = NonNullableFields<PlayerDataResponse> & {
 
 @injectable
 export class PlayerDataStorage {
+	// Used for opening slots as another player in admin UI
 	static forPlayer(playerId: number) {
-		const result = CustomRemotes.admin.adminDataFor.send(playerId);
+		const result = sendAdminCommand("dataFor", playerId);
 		if (!result.success) {
-			throw `Error while initializing the game: ${result.message}`;
+			LogControl.instance.addLine(result.message, Colors.red);
+			return;
 		}
 
 		const playerRemotes = PlayerDataRemotes.createPlayer(result.remotes);
 		const slotRemotes = PlayerDataRemotes.createSlots(result.remotes);
-		return new PlayerDataStorage(PlayerDataStorage.convertData(result.data), playerRemotes, slotRemotes);
+		const pds = new PlayerDataStorage(PlayerDataStorage.convertData(result.data), playerRemotes, slotRemotes);
+		pds.foreignPlayerId = playerId;
+		return pds;
 	}
 
 	static convertData(data: PlayerDataResponse): PD {
@@ -64,6 +68,9 @@ export class PlayerDataStorage {
 
 	readonly loadedSlot = new ObservableValue<number | undefined>(undefined);
 
+	// set when an admin opened someone else's slots
+	foreignPlayerId?: number;
+
 	constructor(
 		data: PD,
 		@inject private readonly playerRemotes: PlayerDataStorageRemotesPlayer,
@@ -81,7 +88,22 @@ export class PlayerDataStorage {
 				Objects.deepEquals,
 			);
 
-		CustomRemotes.updateSaves.invoked.Connect((slots) => this._data.set({ ...this._data.get(), slots }));
+		CustomRemotes.updateSaves.invoked.Connect((slots) => {
+			// a lock toggled here reaches the server only on the next flush, so this push still carries the old one
+			let merged = slots;
+			for (const [index, { locked }] of this.pendingLocks) {
+				if (!merged.any((s) => s.index === index)) continue;
+				merged = SlotsMeta.withSlot(merged, index, { locked });
+			}
+
+			this._data.set({ ...this._data.get(), slots: merged });
+		});
+		CustomRemotes.customSpawnNamed.invoked.Connect((name) =>
+			this._data.set({
+				...this._data.get(),
+				settings: Objects.deepCombine(this._data.get().settings, { interface: { customSpawn: { name } } }),
+			}),
+		);
 		CustomRemotes.updateBlockLimits.invoked.Connect((blocks) => this._data.set({ ...this._data.get(), blocks }));
 		CustomRemotes.achievements.update.invoked.Connect((data) => {
 			this._data.set({ ...this._data.get(), achievements: { ...this._data.get().achievements, ...data } });
@@ -143,7 +165,11 @@ export class PlayerDataStorage {
 			if (locked === before) continue;
 
 			const response = this.slotRemotes.save.send({ index, save: false, locked });
-			if (response.success) continue;
+			if (response.success) {
+				// a slots push that arrived during the request replaced the local value with the old one
+				if (!this.pendingLocks.has(index)) this.setLocalLock(index, locked);
+				continue;
+			}
 
 			$err(response.message);
 			const newer = this.pendingLocks.get(index);
@@ -198,7 +224,16 @@ export class PlayerDataStorage {
 		const response = this.slotRemotes.delete.send(req);
 		if (!response.success) {
 			$err(response.message);
-			return response;
+		}
+
+		return response;
+	}
+	exportPlayerSlot(req: PlayerExportSlotRequest) {
+		$log("Exporting slot " + req.slotIndex);
+
+		const response = this.slotRemotes.exportSlot.send(req);
+		if (!response.success) {
+			LogControl.instance.addLine(`Error while exporting: ${response.message}`, Colors.red);
 		}
 
 		return response;
@@ -214,6 +249,15 @@ export class PlayerDataStorage {
 				// config does not replicate on the block models — seed the owner's cache from the load reply
 				const plot = SharedPlots.instance.tryGetPlotByOwnerID(Players.LocalPlayer.UserId);
 				if (plot) BlockConfigStore.load(plot.instance.WaitForChild("Blocks"), response.configs ?? {});
+
+				const removed = response.removed ?? 0;
+				if (removed > 0) {
+					const what =
+						removed === 1
+							? "1 block no longer exists and was"
+							: `${removed} blocks no longer exist and were`;
+					LogControl.instance.addLine(`${what} left out of this build`, Colors.yellow);
+				}
 			}
 			if (response.success && !response.isEmpty) {
 				this.loadedSlot.set(index);
@@ -238,6 +282,24 @@ export class PlayerDataStorage {
 		return { available: response.available, dataLoaded: response.dataLoaded };
 	}
 
+	/** Runs a validated import, which replaces the plot like a slot load; history is kept when it fails */
+	importPlayerSlot(req: PlayerImportSlotExecuteRequest) {
+		$log("Importing a build");
+
+		return LoadingController.run("Importing build", () => {
+			const response = this.slotRemotes.importSlotExecute.send(req);
+			if (!response.success) return response;
+
+			this._slotLoading.Fire();
+			const plot = SharedPlots.instance.tryGetPlotByOwnerID(Players.LocalPlayer.UserId);
+			if (plot) BlockConfigStore.load(plot.instance.WaitForChild("Blocks"), response.configs ?? {});
+			// the server forgets the slot the plot came from too
+			this.loadedSlot.set(undefined);
+
+			return response;
+		});
+	}
+
 	loadPlayerSlotHistory(index: number) {
 		return this.slotRemotes.loadHistory.send({ index });
 	}
@@ -247,6 +309,10 @@ export class PlayerDataStorage {
 
 		return LoadingController.run(message ?? `Loading slot D${databaseSlotId} H${historyId}`, () => {
 			const response = this.slotRemotes.loadFromHistory.send({ databaseId: databaseSlotId, historyId });
+			if (response.success && response.configs) {
+				const plot = SharedPlots.instance.tryGetPlotByOwnerID(Players.LocalPlayer.UserId);
+				if (plot) BlockConfigStore.load(plot.instance.WaitForChild("Blocks"), response.configs);
+			}
 			if (response.success && !response.isEmpty) {
 				this.loadedSlot.set(undefined);
 				this._slotLoaded.Fire();

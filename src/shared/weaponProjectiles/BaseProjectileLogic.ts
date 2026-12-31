@@ -16,7 +16,7 @@ export type ModifierValue = {
 };
 
 export type ProjectileModifier = Partial<
-	Record<keyof BlockDamage, ModifierValue> & {
+	Record<Exclude<keyof BlockDamage, "projectileDamage">, ModifierValue> & {
 		speedModifier: ModifierValue; //<-- velocity modifier
 		lifetimeModifier: ModifierValue; //<--- time modifier
 	}
@@ -58,16 +58,23 @@ projectileFolder.Parent = Workspace;
 // Shared params for the continuous-collision sweep: ignore all projectiles (incl. the caster) and every
 // cosmetic hitbox, so a shot passes through an accessory to the body behind it instead of stopping dead.
 const projectileRaycastParams = new RaycastParams();
-projectileRaycastParams.FilterType = Enum.RaycastFilterType.Exclude;
 
 const refreshProjectileFilter = () => {
-	projectileRaycastParams.FilterDescendantsInstances = [projectileFolder, ...ProjectileHitboxes.all()];
+	projectileRaycastParams.ExcludeInstances = [projectileFolder, ...ProjectileHitboxes.all()];
 };
 refreshProjectileFilter();
 ProjectileHitboxes.changed.Connect(refreshProjectileFilter);
 ProjectileHitboxes.initialize();
 
 export type DamageType = "KINETIC" | "EXPLOSIVE" | "ENERGY";
+
+// from operators-ts RicochetRules: a ricochet keeps 70% of the speed and leaves at half the angle it struck at
+const ricochetRules = {
+	speedKept: 0.7,
+	departureShare: 0.5,
+	maxRicochets: 3,
+	stepOff: 0.05,
+} as const;
 
 /**
  * Live projectiles in the order they started, stepped by one shared connection instead of one each. Each step is
@@ -147,6 +154,12 @@ export class WeaponProjectile extends InstanceComponent<BasePart> {
 
 	protected continuousCollision = false;
 	protected ignoredRoot?: Instance;
+	/** A part of the firing block, and where it was at the last sweep */
+	private firer?: { readonly part: BasePart; at: Vector3 };
+	/** A surface struck at a shallower angle than this, in degrees from the surface, is glanced off; undefined never */
+	protected glanceBelowDegrees?: number;
+	private ricochetsLeft: number = ricochetRules.maxRicochets;
+	private glancedOff?: BasePart;
 	private hasHit = false;
 	private lastPosition: Vector3;
 
@@ -189,6 +202,17 @@ export class WeaponProjectile extends InstanceComponent<BasePart> {
 		pmodel.Parent = projectileFolder;
 
 		this.event.subscribe(this.projectilePart.Touched, (part) => {
+			// still overlapping the surface it just left
+			if (part === this.glancedOff) return;
+
+			const surface = this.glanceBelowDegrees !== undefined ? this.surfaceAlongPath() : undefined;
+			if (surface && this.canHit(surface.Instance)) {
+				this.tryHit(surface.Instance, surface.Position, surface.Normal);
+				return;
+			}
+			// the body still sliding along the wall it glanced off, touching the next block over
+			if (this.glancedOff) return;
+
 			this.tryHit(part, this.projectilePart?.Position ?? part.Position);
 		});
 		this.onEnable(() => startStepping(this));
@@ -207,6 +231,12 @@ export class WeaponProjectile extends InstanceComponent<BasePart> {
 		);
 		const fired = baseVelocity.Magnitude > 0 ? baseVelocity.Unit.mul(speedMag) : Vector3.zero;
 		newModel.AssemblyLinearVelocity = fired.add(platformVelocity);
+	}
+
+	protected setFiringBlock(block: Instance | undefined) {
+		this.ignoredRoot = block;
+		const part = block?.IsA("Model") ? block.PrimaryPart : block?.IsA("BasePart") ? block : undefined;
+		this.firer = part && { part, at: part.Position };
 	}
 
 	/** Whether the shared driver should step this projectile; cleared on disable and destroy */
@@ -245,12 +275,54 @@ export class WeaponProjectile extends InstanceComponent<BasePart> {
 
 	/** Funnel every collision source (Touched + path sweep) through one guarded entry so a projectile
 	 * registers a single hit. */
-	private tryHit(part: BasePart, point: Vector3) {
+	private tryHit(part: BasePart, point: Vector3, normal?: Vector3) {
 		if (this.hasHit) return;
 		if (!this.canHit(part)) return;
+		if (normal && this.tryRicochet(part, point, normal)) return;
 
 		this.hasHit = true;
 		this.onHit(part, point);
+	}
+
+	/**
+	 * The first surface along the path since last frame; Touched carries no normal. Not the touched part's own
+	 * surface: a ray against that part alone enters it through a face its neighbour covers, like the seam between
+	 * two blocks of a wall, which reads as a square hit.
+	 */
+	private surfaceAlongPath(): RaycastResult | undefined {
+		const from = this.lastPosition;
+		const reach = this.projectilePart.Position.sub(from).add(
+			this.projectilePart.AssemblyLinearVelocity.Unit.mul(this.projectilePart.Size.Magnitude),
+		);
+
+		return Workspace.Raycast(from, reach, projectileRaycastParams);
+	}
+
+	private tryRicochet(part: BasePart, point: Vector3, normal: Vector3): boolean {
+		const critical = this.glanceBelowDegrees;
+		if (critical === undefined || this.ricochetsLeft <= 0) return false;
+
+		const velocity = this.projectilePart.AssemblyLinearVelocity;
+		if (velocity.Magnitude <= 0) return false;
+
+		const facing = normal.Dot(velocity) < 0 ? normal : normal.mul(-1);
+		const strike = math.deg(math.asin(math.clamp(math.abs(velocity.Unit.Dot(facing)), 0, 1)));
+		if (strike >= critical) return false;
+
+		const along = velocity.sub(facing.mul(velocity.Dot(facing)));
+		if (along.Magnitude <= 0) return false;
+
+		const departure = math.rad(strike * ricochetRules.departureShare);
+		const direction = along.Unit.mul(math.cos(departure)).add(facing.mul(math.sin(departure)));
+		const outgoing = direction.mul(velocity.Magnitude * ricochetRules.speedKept);
+		const position = point.add(facing.mul(ricochetRules.stepOff));
+
+		this.ricochetsLeft--;
+		this.glancedOff = part;
+		this.lastPosition = position;
+		this.projectilePart.PivotTo(CFrame.lookAlong(position, outgoing));
+		this.projectilePart.AssemblyLinearVelocity = outgoing;
+		return true;
 	}
 
 	/** Raycast the segment travelled since last frame so a fast projectile can't skip past thin
@@ -262,11 +334,26 @@ export class WeaponProjectile extends InstanceComponent<BasePart> {
 		const to = this.projectilePart.Position;
 		this.lastPosition = to;
 
+		const firer = this.firer;
+		let firerMoved: Vector3 | undefined;
+		if (firer) {
+			const now = firer.part.Position;
+			firerMoved = now.sub(firer.at);
+			firer.at = now;
+		}
+
 		const delta = to.sub(from);
 		if (delta.Magnitude < 0.01) return;
 
-		const result = Workspace.Raycast(from, delta, projectileRaycastParams);
-		if (result) this.tryHit(result.Instance, result.Position);
+		let result = Workspace.Raycast(from, delta, projectileRaycastParams);
+		// The firer moves on during the step into the path it just fired along, so a hit on it is real only if the
+		// projectile reached it in the firer's own frame
+		if (result && firer && firerMoved && result.Instance.AssemblyRootPart === firer.part.AssemblyRootPart) {
+			// fixme: translation only; a turning firer's own parts are still swept in the world frame
+			const relativeFrom = from.add(firerMoved);
+			result = Workspace.Raycast(relativeFrom, to.sub(relativeFrom), projectileRaycastParams);
+		}
+		if (result) this.tryHit(result.Instance, result.Position, result.Normal);
 	}
 
 	allModifiers(): ProjectileModifier[] {
@@ -327,7 +414,7 @@ function applyDamageToPart(
 	const target = BlockManager.tryGetBlockModelByPart(part) ?? part;
 
 	controller.applyDamage(target, {
-		impactDamage: applyModifiers(baseDamage, modifiers, "impactDamage"),
+		projectileDamage: applyModifiers(baseDamage, modifiers, "impactDamage"),
 		heatDamage: applyModifiers(0, modifiers, "heatDamage") * tickScale,
 		impulseHeat,
 		explosiveDamage: applyModifiers(0, modifiers, "explosiveDamage") * tickScale,

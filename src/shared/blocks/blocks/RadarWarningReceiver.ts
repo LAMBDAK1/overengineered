@@ -11,7 +11,7 @@ const definition = {
 	input: {
 		relativePositioning: {
 			displayName: "Object-Relative Output",
-			tooltip: "Returns coordinates relative to this block instead of relative to global grid",
+			tooltip: "Coordinates are relative to this block, not to the world",
 			types: {
 				bool: {
 					config: true,
@@ -102,11 +102,29 @@ class Logic extends InstanceBlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page(
+	(article) => {
+		article.addPage("Radar Warning Receiver");
+		article.addHeader("Radars that can see this block");
+		article.addBody(
+			"It reacts to a radar's detection area touching it, such as that of a Radar Section or Radial Radar. Your own radars count too. It does not know whether the radar picked this block as its target.",
+		);
+		article.addBody(
+			"Locked Targets Amount is how many detection areas touch it. Target 1 Offset to Target 4 Offset give the positions of up to four of those radars, in no particular order. Unused ones are (0, 0, 0).",
+		);
+		article.addBody(
+			"Offsets are measured from this block. With <b>Object-Relative Output</b> on, they use this block's own axes. With it off, they use world axes. It is on by default.",
+		);
+	},
+	{ related: ["radarsection", "radialradar"] },
+);
+
 export const RadarWarningReceiver = {
 	...BlockCreation.defaults,
 	id: "radarwarningreceiver",
 	displayName: "Radar Warning Receiver",
 	description: "Returns the positions of the radars that can be tracking the block.",
+	page,
 	search: {
 		aliases: ["rwr"],
 	},

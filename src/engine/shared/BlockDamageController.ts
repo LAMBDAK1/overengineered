@@ -27,7 +27,10 @@ import { CustomRemotes } from "shared/Remotes";
 
 export type BlockDamage = Partial<{
 	heatDamage: number;
+	/** A collision; one under the block's damage threshold does nothing */
 	impactDamage: number;
+	/** What a projectile's hit does, whatever the threshold */
+	projectileDamage: number;
 	explosiveDamage: number;
 	impulseHeat: boolean;
 }>;
@@ -35,6 +38,7 @@ export type BlockDamage = Partial<{
 type AccumulatedDamage = {
 	heatDamage: number;
 	impactDamage: number;
+	projectileDamage: number;
 	explosiveDamage: number;
 	impulseHeat: boolean;
 };
@@ -55,13 +59,16 @@ export class BlockDamageController extends HostedService {
 	constructor() {
 		super();
 		BlockDamageController.instance = this;
-		this.event.subscribe(CustomRemotes.damageSystem.broken.invoked, (block) => this.blockBroken.Fire(block));
+		this.event.subscribe(CustomRemotes.damageSystem.broken.invoked, (block) => {
+			BlastImpulse.pushBroken(block);
+			this.blockBroken.Fire(block);
+		});
 		this.event.subscribe(RunService.PostSimulation, () => this.flush());
 
 		// Explosions started by someone else. Whoever set one off pushes their own blocks directly and is left
 		// out of the broadcast, so this only ever moves blocks this client owns.
-		this.event.subscribe(CustomRemotes.physics.blast.invoked, ({ epicenter, radius, pressure }) =>
-			BlastImpulse.apply(epicenter, radius, pressure),
+		this.event.subscribe(CustomRemotes.physics.blast.invoked, ({ epicenter, radius, pressure, cone }) =>
+			BlastImpulse.apply(epicenter, radius, pressure, true, false, cone),
 		);
 	}
 
@@ -70,12 +77,14 @@ export class BlockDamageController extends HostedService {
 		const acc = this.pendingDamage.getOrSet(block, () => ({
 			heatDamage: 0,
 			impactDamage: 0,
+			projectileDamage: 0,
 			explosiveDamage: 0,
 			impulseHeat: false,
 		}));
 		acc.heatDamage += damage.heatDamage ?? 0;
 		acc.impulseHeat ||= damage.impulseHeat ?? false;
 		acc.impactDamage += damage.impactDamage ?? 0;
+		acc.projectileDamage += damage.projectileDamage ?? 0;
 		acc.explosiveDamage += damage.explosiveDamage ?? 0;
 	}
 

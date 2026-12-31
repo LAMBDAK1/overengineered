@@ -31,7 +31,7 @@ const definition = {
 		},
 		tickBased: {
 			displayName: "Delaying in ticks",
-			tooltip: "Controls whether the duration is measued in ticks (true) or seconds (false)",
+			tooltip: "Measures the duration in ticks when true, in seconds when false",
 			types: BlockConfigDefinitions.bool,
 			connectorHidden: true,
 		},
@@ -135,11 +135,38 @@ class Logic extends BlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Delaying");
+	{
+		article.addHeader("Delaying each change");
+		article.addBody(
+			"Wire the value you want to delay to <b>Value</b>. When it changes, <b>Result</b> gives the new value after <b>Duration</b>.",
+		);
+		article.addBody(
+			"Each change waits on its own. So with the same <b>Duration</b>, a series of changes comes out in the order it went in.",
+		);
+		article.addBody("Until the first value comes out, <b>Result</b> has no value (AVAILABLELATER).");
+	}
+	article.addPage("Settings");
+	{
+		article.addHeader("Ticks or seconds");
+		article.addBody(
+			"<b>Duration</b> is in seconds. Turn on <b>Delaying in ticks</b> to count logic ticks instead. A logic tick happens once every frame.",
+		);
+		article.addBody("Changing <b>Duration</b> does not affect values that are already waiting.");
+		article.addHeader("Wait for delay");
+		article.addBody(
+			"When <b>Wait for delay</b> is on, a change that arrives while a value is still waiting is skipped, not delayed.",
+		);
+	}
+});
+
 export const DelayBlock = {
 	...BlockCreation.defaults,
 	id: "delayblock",
 	displayName: "Delay Block",
 	description: "Returns your value, but later",
+	page,
 	search: {
 		partialAliases: ["wait"],
 	},

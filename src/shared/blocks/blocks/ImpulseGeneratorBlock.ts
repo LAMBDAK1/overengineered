@@ -30,7 +30,7 @@ const definition = {
 		},
 		isInverted: {
 			displayName: "Invert",
-			tooltip: `Make signal inverted. True will be false and false will be true. Basically, switchable "NOT" gate.`,
+			tooltip: 'Swaps true and false in the signal. Basically, a switchable "NOT" gate.',
 			types: {
 				bool: {
 					config: false,
@@ -48,7 +48,7 @@ const definition = {
 		},
 		isInSeconds: {
 			displayName: "In Seconds",
-			tooltip: `Make the delay count in seconds instead of ticks. Disables "Single Pulse" option.`,
+			tooltip: 'Counts the delay in seconds, not ticks. Disables "Single Pulse".',
 			types: {
 				bool: {
 					config: false,
@@ -119,11 +119,47 @@ class Logic extends BlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Square wave");
+	{
+		article.addHeader("A repeating pulse");
+		article.addBody(
+			"<b>Output</b> is true for <b>High Level Length</b>, then false for <b>Low Level Length</b>, and repeats.",
+		);
+		article.addBody(
+			"Lengths are in logic ticks, and a logic tick happens once every frame. The first logic tick starts with the true part.",
+		);
+	}
+	article.addPage("Options");
+	{
+		article.addHeader("Invert and Single Pulse");
+		article.addBody("<b>Invert</b> swaps true and false on <b>Output</b>.");
+		article.addBody(
+			"<b>Single Pulse</b> makes <b>Output</b> true for only 1 logic tick per cycle. The cycle still lasts both lengths together.",
+		);
+		article.addHeader("Lengths");
+		article.addBody(
+			"A negative length stops the block until you leave ride mode. If both lengths are 0, <b>Output</b> stops changing.",
+		);
+	}
+	article.addPage("In Seconds");
+	{
+		article.addHeader("Timing in seconds");
+		article.addBody(
+			"Turn on <b>In Seconds</b> to use seconds for both lengths. <b>Single Pulse</b> does nothing then.",
+		);
+		article.addBody(
+			"In seconds, <b>Output</b> has no value (AVAILABLELATER) for the first <b>Low Level Length</b>, then starts with the true part.",
+		);
+	}
+});
+
 export const ImpulseGeneratorBlock = {
 	...BlockCreation.defaults,
 	id: "impulsegenerator",
 	displayName: "Impulse Generator",
-	description: "A signal generator. Generates meander (a fancy way of saying square-shaped signal).",
+	description: "Generates a meander (a fancy way of saying square-shaped signal).",
+	page,
 	search: {
 		partialAliases: ["clock", "clk"],
 	},

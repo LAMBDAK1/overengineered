@@ -1,6 +1,9 @@
+import { BlockLimits } from "shared/blocks/BlockLimits";
 import { BlockListBuilder } from "shared/blocks/BlockListBuilder";
+import { AblatorBlock } from "shared/blocks/blocks/AblatorBlock";
 import { AESARadar } from "shared/blocks/blocks/AESARadar";
 import { AltimeterBlock } from "shared/blocks/blocks/AltimeterBlock";
+import { AngleOfAttackSensorBlock } from "shared/blocks/blocks/AngleOfAttackSensorBlock";
 import { AngleSensorBlock } from "shared/blocks/blocks/AngleSensorBlock";
 import { AttractorBlock } from "shared/blocks/blocks/AttractorBlock";
 import { BackMountBlock } from "shared/blocks/blocks/BackMountBlock";
@@ -8,21 +11,31 @@ import { BallastBlock } from "shared/blocks/blocks/BallastBlock";
 import { BeaconBlock } from "shared/blocks/blocks/BeaconBlock";
 import { BearingShaftBlock } from "shared/blocks/blocks/BearingShaftBlock";
 import { BracedShaftBlock } from "shared/blocks/blocks/BracedShaftBlock";
+import { BreakDetectorBlock } from "shared/blocks/blocks/BreakDetectorBlock";
 import { CameraBlock } from "shared/blocks/blocks/CameraBlock";
 import { ChatSensorBlock } from "shared/blocks/blocks/ChatSensorBlock";
 import { ClockTimeSensorBlock } from "shared/blocks/blocks/ClockTimeSensorBlock";
 import { ControllerBlock } from "shared/blocks/blocks/ControllerBlock";
 import { ControllerSensorBlock } from "shared/blocks/blocks/ControllerSensorBlock";
+import { ControlSurfaceBlock } from "shared/blocks/blocks/ControlSurfaceBlock";
+import { CooldownBlock } from "shared/blocks/blocks/CooldownBlock";
 import { CounterBlock } from "shared/blocks/blocks/CounterBlock";
 import { CouplingBlock } from "shared/blocks/blocks/CouplingBlock";
+import { CustomDisplayBlock } from "shared/blocks/blocks/CustomDisplayBlock";
 import { DelayBlock } from "shared/blocks/blocks/DelayBlock";
 import { DevMeshBlock } from "shared/blocks/blocks/DevMeshBlock";
+import { DevShapeBlock } from "shared/blocks/blocks/DevShapeBlock";
 import { DisconnectBlock } from "shared/blocks/blocks/DisconnectBlock";
+import { DozerBladeBlock } from "shared/blocks/blocks/DozerBladeBlock";
 import { DynamometerBlock } from "shared/blocks/blocks/DynamometerBlock";
 import { ExtinguisherBombBlock } from "shared/blocks/blocks/ExtinguisherBombBlock";
 import { FallbackBlock } from "shared/blocks/blocks/FallbackBlock";
 import { FireSensorBlock } from "shared/blocks/blocks/FireSensorBlock";
+import { FlareBlock } from "shared/blocks/blocks/FlareBlock";
+import { FlexTubeBlock } from "shared/blocks/blocks/FlexTubeBlock";
+import { FlightControllerBlock } from "shared/blocks/blocks/FlightControllerBlocks";
 import { FunctionBlock } from "shared/blocks/blocks/FunctionBlock";
+import { GaugeBlock } from "shared/blocks/blocks/GaugeBlock";
 import { GPSSensorBlock } from "shared/blocks/blocks/GPSSensorBlock";
 import { GraviEngineBlocks } from "shared/blocks/blocks/GraviEngineBlocks";
 import { GravitySensorBlock } from "shared/blocks/blocks/GravitySensorBlock";
@@ -30,6 +43,8 @@ import { BasicLogicGateBlocks } from "shared/blocks/blocks/grouped/BasicLogicGat
 import { BasicOperationBlocks } from "shared/blocks/blocks/grouped/BasicOperationBlocks";
 import { BuildingBlocks } from "shared/blocks/blocks/grouped/BuildingBlocks";
 import { ButtonBlocks } from "shared/blocks/blocks/grouped/ButtonBlocks";
+import { GearboxBlocks } from "shared/blocks/blocks/grouped/GearboxBlocks";
+import { GuiBlocks } from "shared/blocks/blocks/grouped/GuiBlocks";
 import { HingeBlocks } from "shared/blocks/blocks/grouped/HingeBlocks";
 import { LampBlocks } from "shared/blocks/blocks/grouped/LampBlocks";
 import { LedDisplayBlocks } from "shared/blocks/blocks/grouped/LedDisplayBlocks";
@@ -46,21 +61,22 @@ import { TNTBlocks } from "shared/blocks/blocks/grouped/TNTBlocks";
 import { TurnTables } from "shared/blocks/blocks/grouped/TurnTables";
 import { WheelBlocks } from "shared/blocks/blocks/grouped/WheelBlocks";
 import { WingBlocks } from "shared/blocks/blocks/grouped/WingsBlocks";
-import { GuiButtonBlock } from "shared/blocks/blocks/gui/GuiButtonBlock";
-import { GuiImageBlock } from "shared/blocks/blocks/gui/GuiImageBlock";
 import { GuiStatBlock } from "shared/blocks/blocks/gui/GuiStatBlock";
-import { GuiTextBlock } from "shared/blocks/blocks/gui/GuiTextBlock";
 import { GyroscopeBlock } from "shared/blocks/blocks/GyroscopeBlock";
 import { HandleBlock } from "shared/blocks/blocks/HandleBlock";
 import { HeliumBlock } from "shared/blocks/blocks/HeliumBlock";
 import { HitchBlock } from "shared/blocks/blocks/HitchBlock";
+import { IgniterBlock } from "shared/blocks/blocks/IgniterBlock";
+import { ILSReceiverBlock } from "shared/blocks/blocks/ILSReceiverBlock";
 import { ImpulseExtenderBlock } from "shared/blocks/blocks/ImpulseExtenderBlock";
 import { ImpulseGeneratorBlock } from "shared/blocks/blocks/ImpulseGeneratorBlock";
+import { IRSpotlightBlock } from "shared/blocks/blocks/IRSpotlightBlock";
 import { JetEngineBlocks } from "shared/blocks/blocks/JetEngineBlocks";
 import { JoystickSensorBlock } from "shared/blocks/blocks/JoystickSensorBlock";
 import { KeyboardBlock } from "shared/blocks/blocks/KeyboardBlock";
 import { KeySensorBlock } from "shared/blocks/blocks/KeySensorBlock";
 import { LaserBlock } from "shared/blocks/blocks/LaserBlock";
+import { LaserWarningSensorBlock } from "shared/blocks/blocks/LaserWarningSensorBlock";
 import { LinearEasingBlock } from "shared/blocks/blocks/LinearEasingBlock";
 import { LogicMemoryBlock } from "shared/blocks/blocks/LogicMemoryBlock";
 import { LogicMemoryLegacyBlock } from "shared/blocks/blocks/LogicMemoryOldBlock";
@@ -75,11 +91,18 @@ import { NormalizedToAbsoluteBlock } from "shared/blocks/blocks/NormalizedToAbso
 import { NumericalFilterBlock } from "shared/blocks/blocks/NumericalFilterBlock";
 import { OwnerCameraLocatorBlock } from "shared/blocks/blocks/OwnerCameraLocatorBlock";
 import { OwnerLocatorBlock } from "shared/blocks/blocks/OwnerLocatorBlock";
+import { ParachuteBlock } from "shared/blocks/blocks/ParachuteBlock";
+import { ParagliderBlock } from "shared/blocks/blocks/ParagliderBlock";
 import { ParticleBlocks } from "shared/blocks/blocks/particle/ParticleBlocks";
+import { PhoneGyroSensorBlock } from "shared/blocks/blocks/PhoneGyroSensorBlock";
+import { PhosphorBlock } from "shared/blocks/blocks/PhosphorBlock";
+import { PhotocellBlock } from "shared/blocks/blocks/PhotocellBlock";
 import { PIDControllerBlock } from "shared/blocks/blocks/PIDControllerBlock";
 import { PingSensor } from "shared/blocks/blocks/PingSensor";
 import { PistonBlock } from "shared/blocks/blocks/PistonBlock";
+import { PlayerDetectorBlock } from "shared/blocks/blocks/PlayerDetectorBlock";
 import { PointToScreenSpaceBlock } from "shared/blocks/blocks/PointToScreenSpaceBlock";
+import { PwmBlock } from "shared/blocks/blocks/PwmBlock";
 import { QueueMemoryBlock } from "shared/blocks/blocks/QueueMemoryBlock";
 import { RadarBlocks } from "shared/blocks/blocks/RadarSectionBlock";
 import { RadarWarningReceiver } from "shared/blocks/blocks/RadarWarningReceiver";
@@ -89,22 +112,29 @@ import { RandomBlock } from "shared/blocks/blocks/RandomBlock";
 import { RCSEngineBlock } from "shared/blocks/blocks/RCSEngineBlock";
 import { ReadonlyMemoryBlock, ReadonlyMemoryBlock16 } from "shared/blocks/blocks/ReadonlyMemoryBlocks";
 import { RelativeVectorBlock } from "shared/blocks/blocks/RelativeVectorBlock";
+import { RepeaterBlock } from "shared/blocks/blocks/RepeaterBlock";
 import { RocketBlocks } from "shared/blocks/blocks/RocketEngineBlocks";
 import { ScreenBlock } from "shared/blocks/blocks/ScreenBlock";
 import { SelfVectorToTarget } from "shared/blocks/blocks/SelfVectorToTargetBlock";
 import { SevenSegmentDisplayBlock } from "shared/blocks/blocks/SevenSegmentDisplayBlock";
 import { SingleImpulseBlock } from "shared/blocks/blocks/SingleImpulseBlock";
 import { SizeBlock } from "shared/blocks/blocks/SizeBlock";
+import { SolidRocketMotorBlock } from "shared/blocks/blocks/SolidRocketMotorBlock";
+import { SortedQueueBlock } from "shared/blocks/blocks/SortedQueueBlock";
 import { SoundEffectBlockCreator } from "shared/blocks/blocks/sound/SoundEffectBlockCreator";
 import { SoundFromIdBlock } from "shared/blocks/blocks/sound/SoundFromIdBlock";
 import { SoundLengthBlock } from "shared/blocks/blocks/sound/SoundLengthBlock";
 import { SpeakerBlock } from "shared/blocks/blocks/sound/SpeakerBlock";
+import { SpawnBlock } from "shared/blocks/blocks/SpawnBlock";
 import { SpeedometerBlock } from "shared/blocks/blocks/SpeedometerBlock";
 import { SplineLerpBlock } from "shared/blocks/blocks/SplineLerpBlock";
 import { StackMemoryBlock } from "shared/blocks/blocks/StackMemoryBlock";
 import { SuspensionBlock } from "shared/blocks/blocks/SuspensionBlock";
+import { SynthesizerBlock } from "shared/blocks/blocks/SynthesizerBlock";
 import { TTSBlock } from "shared/blocks/blocks/TextToSpeechBlock";
 import { TextureBlock } from "shared/blocks/blocks/TextureBlock";
+import { ThermalCameraBlock } from "shared/blocks/blocks/ThermalCameraBlock";
+import { ThermalSeekerBlock } from "shared/blocks/blocks/ThermalSeekerBlock";
 import { TintBlock } from "shared/blocks/blocks/TintBlock";
 import { TouchscreenBlock } from "shared/blocks/blocks/TouchscreenBlock";
 import { TpsCounterBlock } from "shared/blocks/blocks/TpsCounterBlock";
@@ -129,6 +159,8 @@ import { PlasmaGunBarrelBlock } from "shared/blocks/blocks/Weaponry/Plasma/Plasm
 import { PlasmaGunBlock } from "shared/blocks/blocks/Weaponry/Plasma/PlasmaGunBlock";
 import { PlasmaSeparatorMuzzleBlock } from "shared/blocks/blocks/Weaponry/Plasma/PlasmaSeparatorMuzzleBlock";
 import { PlasmaShotgunMuzzleBlock } from "shared/blocks/blocks/Weaponry/Plasma/PlasmaShotgunMuzzleBlock";
+import { WorkLightBlock } from "shared/blocks/blocks/WorkLightBlock";
+import { XRayPanelBlock } from "shared/blocks/blocks/XRayPanelBlock";
 import { GameDefinitions } from "shared/data/GameDefinitions";
 import type { BlockBuilder } from "shared/blocks/Block";
 
@@ -166,16 +198,21 @@ export const CreateSandboxBlocks = (di: DIContainer): BlockList => {
 	const blocksArr: BlockBuilder[] = [
 		...BuildingBlocks,
 		...MechanicalBlocks,
+		...GearboxBlocks,
 		...BasicOperationBlocks,
 		...BasicLogicGateBlocks,
 		...WheelBlocks,
 		...WingBlocks,
 		...LampBlocks,
+		WorkLightBlock,
 		...RocketBlocks,
+		SolidRocketMotorBlock,
 		...ServoMotorBlocks,
 		...TNTBlocks,
 		...RopeBlocks,
 		ExtinguisherBombBlock,
+		IgniterBlock,
+		FlareBlock,
 		...PropellantBlocks,
 		...HingeBlocks,
 		...StringOperationBlocks,
@@ -186,10 +223,15 @@ export const CreateSandboxBlocks = (di: DIContainer): BlockList => {
 
 		PistonBlock,
 		MotorBlock,
+		ControlSurfaceBlock,
 		RCSEngineBlock,
 		DisconnectBlock,
 		SuspensionBlock,
 		BallastBlock,
+		DozerBladeBlock,
+		ParachuteBlock,
+		ParagliderBlock,
+		FlexTubeBlock,
 		HeliumBlock,
 		MagnetBlock,
 		AttractorBlock,
@@ -198,18 +240,24 @@ export const CreateSandboxBlocks = (di: DIContainer): BlockList => {
 
 		ScreenBlock,
 		...LedDisplayBlocks,
+		CustomDisplayBlock,
 		TintBlock,
 		SevenSegmentDisplayBlock,
+		GaugeBlock,
 		CameraBlock,
+		ThermalCameraBlock,
+		XRayPanelBlock,
 		BeaconBlock,
 		TextureBlock,
 		SizeBlock,
 		HandleBlock,
 		TracerBlock,
+		SynthesizerBlock,
 
 		VehicleSeatBlock,
 		...PassengerSeatBlocks,
 		BackMountBlock,
+		SpawnBlock,
 
 		DelayBlock,
 		ValueExtenderBlock,
@@ -218,7 +266,10 @@ export const CreateSandboxBlocks = (di: DIContainer): BlockList => {
 		FallbackBlock,
 		SingleImpulseBlock,
 		ImpulseGeneratorBlock,
+		PwmBlock,
 		ImpulseExtenderBlock,
+		CooldownBlock,
+		RepeaterBlock,
 		CounterBlock,
 		TpsCounterBlock,
 		PingSensor,
@@ -227,6 +278,7 @@ export const CreateSandboxBlocks = (di: DIContainer): BlockList => {
 		LogicMemoryLegacyBlock,
 		StackMemoryBlock,
 		QueueMemoryBlock,
+		SortedQueueBlock,
 		ReadonlyMemoryBlock,
 		ReadonlyMemoryBlock16,
 		RandomBlock,
@@ -242,30 +294,42 @@ export const CreateSandboxBlocks = (di: DIContainer): BlockList => {
 
 		TouchscreenBlock,
 		AltimeterBlock,
+		AblatorBlock,
 		KeyboardBlock,
 		KeySensorBlock,
 		...ButtonBlocks,
 		LinearEasingBlock,
 		ControllerBlock,
+		FlightControllerBlock,
 		AngleSensorBlock,
+		AngleOfAttackSensorBlock,
 		GPSSensorBlock,
+		ILSReceiverBlock,
 		FireSensorBlock,
+		BreakDetectorBlock,
 		OwnerLocatorBlock,
 		OwnerCameraLocatorBlock,
 		GravitySensorBlock,
 		MassSensorBlock,
 		MouseSensorBlock,
+		PhoneGyroSensorBlock,
 		ChatSensorBlock,
+		PlayerDetectorBlock,
 		ClockTimeSensorBlock,
 		JoystickSensorBlock,
 		ControllerSensorBlock,
 		RadioReceiverBlock,
 		RadioTransmitterBlock,
 		...RadarBlocks,
+		ThermalSeekerBlock,
+		IRSpotlightBlock,
 		RadarWarningReceiver,
+		LaserWarningSensorBlock,
+		PhosphorBlock,
 		AESARadar,
 		SpeedometerBlock,
 		LaserBlock,
+		PhotocellBlock,
 		FunctionBlock,
 		HitchBlock,
 		CouplingBlock,
@@ -276,9 +340,7 @@ export const CreateSandboxBlocks = (di: DIContainer): BlockList => {
 		SoundFromIdBlock,
 		...SoundEffectBlockCreator.all,
 
-		GuiTextBlock,
-		GuiImageBlock,
-		GuiButtonBlock,
+		...GuiBlocks,
 		GuiStatBlock,
 
 		...ParticleBlocks,
@@ -292,10 +354,11 @@ export const CreateSandboxBlocks = (di: DIContainer): BlockList => {
 	for (const devBlock of weapons) {
 		blocksArr.push({
 			...devBlock,
-			devOnly: true,
+			requirements: BlockLimits.developersOnly,
 		});
 	}
 	blocksArr.push(DevMeshBlock);
+	blocksArr.push(DevShapeBlock);
 
 	if (GameDefinitions.isTesting) {
 		const testBlocks: readonly BlockBuilder[] = [...weapons];

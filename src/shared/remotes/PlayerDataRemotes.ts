@@ -14,11 +14,15 @@ export type PlayerDataStorageRemotesBuilding = {
 	readonly resetConfig: C2S2CRemoteFunction<ConfigResetRequest>;
 	readonly weld: C2S2CRemoteFunction<WeldRequest>;
 	readonly recollide: C2S2CRemoteFunction<RecollideRequest>;
+	readonly regroup: C2S2CRemoteFunction<RegroupRequest>;
 };
 export type PlayerDataStorageRemotesSlots = {
 	readonly load: C2S2CRemoteFunction<PlayerLoadSlotRequest, LoadSlotResponse>;
 	readonly save: C2S2CRemoteFunction<PlayerSaveSlotRequest, SaveSlotResponse>;
 	readonly delete: C2S2CRemoteFunction<PlayerDeleteSlotRequest, Response>;
+	readonly exportSlot: C2S2CRemoteFunction<PlayerExportSlotRequest, ExportSlotResponse>;
+	readonly importSlotValidate: C2S2CRemoteFunction<PlayerImportSlotValidateRequest, PlayerImportSlotValidateResponse>;
+	readonly importSlotExecute: C2S2CRemoteFunction<PlayerImportSlotExecuteRequest, PlayerImportSlotExecuteResponse>;
 	readonly loadHistory: C2S2CRemoteFunction<PlayerLoadSlotRequest, LoadSlotHistoryResponse>;
 	readonly loadFromHistory: C2S2CRemoteFunction<PlayerLoadSlotFromHistoryRequest, LoadSlotResponse>;
 	// available: is the database reachable? dataLoaded: did this player's saves load at all?
@@ -44,6 +48,9 @@ export namespace PlayerDataRemotes {
 			load: new C2S2CRemoteFunction(get("slots_load", "RemoteFunction")),
 			save: new C2S2CRemoteFunction(get("slots_save", "RemoteFunction")),
 			delete: new C2S2CRemoteFunction(get("slots_delete", "RemoteFunction")),
+			exportSlot: new C2S2CRemoteFunction(get("slots_exportSlot", "RemoteFunction")),
+			importSlotValidate: new C2S2CRemoteFunction(get("slots_importSlotValidate", "RemoteFunction")),
+			importSlotExecute: new C2S2CRemoteFunction(get("player_importSlotExecute", "RemoteFunction")),
 			loadHistory: new C2S2CRemoteFunction(get("slots_loadHistory", "RemoteFunction")),
 			loadFromHistory: new C2S2CRemoteFunction(get("slots_loadFromHistory", "RemoteFunction")),
 			databaseStatus: new C2S2CRemoteFunction(get("slots_dbstatus", "RemoteFunction")),
@@ -75,6 +82,7 @@ export namespace PlayerDataRemotes {
 			resetConfig: new C2S2CRemoteFunction(get("building_resetcfg", "RemoteFunction")),
 			weld: new C2S2CRemoteFunction(get("building_weld", "RemoteFunction")),
 			recollide: new C2S2CRemoteFunction(get("building_recollide", "RemoteFunction")),
+			regroup: new C2S2CRemoteFunction(get("building_regroup", "RemoteFunction")),
 		}));
 	}
 

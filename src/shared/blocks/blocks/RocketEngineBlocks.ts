@@ -1,10 +1,16 @@
+import { GameMaterials } from "engine/shared/data/Materials";
 import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockCreation } from "shared/blocks/BlockCreation";
 import { BlockManager } from "shared/building/BlockManager";
 import { Colors } from "shared/Colors";
 import { Sound } from "shared/Sound";
-import type { BlockLogicFullBothDefinitions, InstanceBlockLogicArgs } from "shared/blockLogic/BlockLogic";
-import type { BlockBuildersWithoutIdAndDefaults, BlockLogicInfo } from "shared/blocks/Block";
+import type {
+	AllInputKeysToObject,
+	BlockLogicFullBothDefinitions,
+	BlockLogicTickContext,
+	InstanceBlockLogicArgs,
+} from "shared/blockLogic/BlockLogic";
+import type { BlockBuildersWithoutIdAndDefaults, BlockHelpPage, BlockLogicInfo } from "shared/blocks/Block";
 import type { ParticleEffect } from "shared/effects/ParticleEffect";
 import type { SoundEffect } from "shared/effects/SoundEffect";
 
@@ -77,6 +83,31 @@ const rocketEngineLogicDefinition = {
 	},
 } satisfies BlockLogicFullBothDefinitions;
 
+const pulseRocketLogicDefinition = {
+	...rocketEngineLogicDefinition,
+	inputOrder: [...rocketEngineLogicDefinition.inputOrder, "pulseRate"],
+	input: {
+		...rocketEngineLogicDefinition.input,
+		pulseRate: {
+			displayName: "Pulse Rate",
+			unit: "pulses/second",
+			types: {
+				number: {
+					config: 5,
+					clamp: {
+						showAsSlider: true,
+						min: 0.5,
+						max: 20,
+					},
+				},
+			},
+		},
+	},
+} satisfies BlockLogicFullBothDefinitions;
+
+/** A pulse's thrust over a Rocket Engine's at the same Thrust and Strength, as it starts */
+const PULSE_PEAK = 4;
+
 type RocketModel = BlockModel & {
 	readonly EffectEmitter: UnionOperation & {
 		readonly Fire: ParticleEmitter;
@@ -105,6 +136,8 @@ class Logic extends InstanceBlockLogic<typeof rocketEngineLogicDefinition, Rocke
 	// Const
 	private readonly maxSoundVolume = 0.5;
 	private readonly maxParticlesAcceleration = 120;
+	/** Seconds between relayed updates that only turn the plume; each one goes to every other player */
+	private readonly plumeTurnInterval = 0.1;
 
 	/** Authored on the emitter, before any scaling. Everything derives from this, so a re-enable cannot compound. */
 	private readonly assetLifetime;
@@ -120,16 +153,19 @@ class Logic extends InstanceBlockLogic<typeof rocketEngineLogicDefinition, Rocke
 	private lifetimeBase?: NumberRange;
 	private lifetimeForThrust?: NumberRange;
 	private lastEmitterAcceleration: Vector3 | undefined;
+	private sentAcceleration: Vector3 | undefined;
+	private sentAt = 0;
 	private lastSoundPlaying: boolean | undefined;
 	private lastSoundVolume: number | undefined;
 	private readonly multipler;
 
 	constructor(
 		block: InstanceBlockLogicArgs,
+		definition: typeof rocketEngineLogicDefinition | undefined,
 		@inject private readonly soundEffect: SoundEffect,
 		@inject private readonly particleEffect: ParticleEffect,
 	) {
-		super(rocketEngineLogicDefinition, block);
+		super(definition ?? rocketEngineLogicDefinition, block);
 
 		// Instances
 		const colbox = this.instance.ColBox;
@@ -146,7 +182,7 @@ class Logic extends InstanceBlockLogic<typeof rocketEngineLogicDefinition, Rocke
 
 		// The strength depends on the material
 		const material = BlockManager.manager.material.get(this.instance);
-		multiplier *= math.max(1, new PhysicalProperties(material).Density / 2);
+		multiplier *= math.max(1, GameMaterials.get(material).physics.density / 2);
 
 		// Max power
 		this.maxPower = this.basePower * multiplier;
@@ -165,10 +201,11 @@ class Logic extends InstanceBlockLogic<typeof rocketEngineLogicDefinition, Rocke
 			});
 		});
 
-		this.onAlwaysInputs(({ thrust, strength }) => {
+		this.onAlwaysInputs((inputs, ctx) => {
+			const { thrust, strength } = inputs;
 			if (typeIs(thrust, "number") && thrust !== thrust) return; //nan check
 			this.cachedThrust = thrust;
-			this.update(thrust, strength);
+			this.update(thrust, strength, this.thrustShape(inputs, ctx));
 		});
 
 		this.onEnable(() => {
@@ -196,12 +233,20 @@ class Logic extends InstanceBlockLogic<typeof rocketEngineLogicDefinition, Rocke
 		});
 	}
 
-	private update(thrust: number, strength: number) {
+	/** Share of the full force pushed this tick, on top of Thrust and Strength */
+	protected thrustShape(
+		inputs: AllInputKeysToObject<(typeof rocketEngineLogicDefinition)["input"]>,
+		ctx: BlockLogicTickContext,
+	): number {
+		return 1;
+	}
+
+	private update(thrust: number, strength: number, shape = 1) {
 		const thrustPercent = thrust / 100;
 		const strengthPercent = strength / 100;
 
 		// Force
-		const newForce = new Vector3(this.maxPower * thrustPercent * strengthPercent);
+		const newForce = new Vector3(this.maxPower * thrustPercent * strengthPercent * shape);
 		if (this.lastForce !== newForce) {
 			this.lastForce = newForce;
 			this.vectorForce.Force = newForce;
@@ -223,10 +268,13 @@ class Logic extends InstanceBlockLogic<typeof rocketEngineLogicDefinition, Rocke
 		}
 		const newLifetime = this.lifetimeForThrust!;
 
+		const now = os.clock();
 		const particleEmmiterHasDifference =
 			this.lastEmitterEnabled !== visualize ||
-			(this.lastEmitterAcceleration ?? Vector3.zero).sub(newParticleEmitterAcceleration).Abs().Magnitude > 1 ||
-			math.abs((this.lastLifetime?.Max ?? 0) - newLifetime.Max) > 0.005;
+			math.abs((this.lastLifetime?.Max ?? 0) - newLifetime.Max) > 0.005 ||
+			(visualize &&
+				now - this.sentAt >= this.plumeTurnInterval &&
+				(this.sentAcceleration ?? Vector3.zero).sub(newParticleEmitterAcceleration).Magnitude > 1);
 
 		if (this.lastEmitterEnabled !== visualize) {
 			this.lastEmitterEnabled = visualize;
@@ -267,6 +315,8 @@ class Logic extends InstanceBlockLogic<typeof rocketEngineLogicDefinition, Rocke
 			});
 		}
 		if (particleEmmiterHasDifference) {
+			this.sentAcceleration = newParticleEmitterAcceleration;
+			this.sentAt = now;
 			this.particleEffect.send(this.instance.PrimaryPart!, {
 				particle: this.particleEmitter,
 				isEnabled: visualize,
@@ -281,12 +331,85 @@ class Logic extends InstanceBlockLogic<typeof rocketEngineLogicDefinition, Rocke
 	}
 }
 
+/** Pushed by a pulse from its start to `cycles` pulses in, the whole pulse being 1: the shape PULSE_PEAK * (1 - p)^3
+ * integrated, which comes to 1 a pulse, so the average thrust is a Rocket Engine's */
+const pushedBy = (cycles: number) => {
+	const whole = math.floor(cycles);
+	return whole + 1 - (1 - (cycles - whole)) ** 4;
+};
+
+@injectable
+class PulseLogic extends Logic {
+	/** How far into the current pulse, 0 to 1 */
+	private phase = 0;
+
+	constructor(
+		block: InstanceBlockLogicArgs,
+		@inject soundEffect: SoundEffect,
+		@inject particleEffect: ParticleEffect,
+	) {
+		super(block, pulseRocketLogicDefinition, soundEffect, particleEffect);
+	}
+
+	protected override thrustShape(
+		inputs: AllInputKeysToObject<(typeof rocketEngineLogicDefinition)["input"]>,
+		ctx: BlockLogicTickContext,
+	): number {
+		const { pulseRate } = inputs as AllInputKeysToObject<(typeof pulseRocketLogicDefinition)["input"]>;
+		const advance = pulseRate * ctx.dt;
+		const start = this.phase;
+		this.phase = (start + advance) % 1;
+		if (advance <= 0) return PULSE_PEAK * (1 - start) ** 3;
+
+		// the shape's average over the tick rather than its value at the tick's start, which runs high on a falling curve
+		return (pushedBy(start + advance) - pushedBy(start)) / advance;
+	}
+}
+
+const writeThrust: BlockHelpPage["write"] = (article) => {
+	article.addPage("Thrust");
+	{
+		article.addHeader("Thrust and Strength");
+		article.addBody(
+			"The engine pushes with its full force times <b>Thrust</b> times <b>Strength</b>, both in percent. Thrust is the throttle, and Strength scales the whole engine down.",
+		);
+		article.addBody("At 0 Thrust the flame and sound stop.");
+		article.addBody(
+			"The push does not change with speed, height or air density, so the engine works the same in space.",
+		);
+		article.addHeader("Force");
+		article.addBody(
+			"<b>Force</b> gives the engine's full force. It does not change with Thrust. Scaling the engine up raises it, and so does a material denser than 2.",
+		);
+		article.addBody("<b>Flame Color</b> sets the colour of the flame.");
+	}
+};
+const page = BlockCreation.page(writeThrust, { family: "Rocket Engines" });
+const pulsePage = BlockCreation.page(
+	(article) => {
+		writeThrust(article);
+		article.addPage("Pulses");
+		{
+			article.addHeader("Pulse Rate");
+			article.addBody(
+				"The Pulse Rocket pushes in pulses, <b>Pulse Rate</b> of them a second. Each pulse starts at up to 4 times a Rocket Engine's push and eases off to nothing, so on average it pushes as hard as a Rocket Engine.",
+			);
+			article.addBody("The flame and sound stay steady; only the push pulses.");
+		}
+	},
+	{ family: "Rocket Engines" },
+);
+
 const logic: BlockLogicInfo = { definition: rocketEngineLogicDefinition, ctor: Logic };
+const pulseLogic: BlockLogicInfo = { definition: pulseRocketLogicDefinition, ctor: PulseLogic };
+const heat = { kind: "rocket", generation: 1, max: 1, glow: ["Bottom", "Engine"] } as const;
 const list: BlockBuildersWithoutIdAndDefaults = {
 	rocketengine: {
 		limitFamily: "engine",
 		displayName: "Rocket Engine",
 		description: "Engines your rocket into the space and onto the ground",
+		page,
+		heat,
 		logic,
 		mirror: {
 			behaviour: "offset180",
@@ -297,7 +420,21 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		limitFamily: "engine",
 		displayName: "Small Rocket Engine",
 		description: "Engines your rocket into the space and onto the ground, but smaller",
+		page,
+		heat,
 		logic,
+		mirror: {
+			behaviour: "offset180",
+		},
+		limit: 50,
+	},
+	pulserocket: {
+		limitFamily: "engine",
+		displayName: "Pulse Rocket",
+		description: "Pushes in pulses, 4 times as hard at the start, the same on average",
+		page: pulsePage,
+		heat,
+		logic: pulseLogic,
 		mirror: {
 			behaviour: "offset180",
 		},

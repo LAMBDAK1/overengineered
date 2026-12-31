@@ -1,6 +1,5 @@
 import { Component } from "engine/shared/component/Component";
 import { ComponentInstance } from "engine/shared/component/ComponentInstance";
-import { ArgsSignal } from "engine/shared/event/Signal";
 import { Objects } from "engine/shared/fixes/Objects";
 import { BlockLogicValueResults } from "shared/blockLogic/BlockLogicValueStorage";
 import {
@@ -96,11 +95,29 @@ export type GenericBlockLogic<TDef extends BlockLogicBothDefinitions = BlockLogi
 
 //
 
-type ValueTypeByInputDef<TDef extends BlockLogicInputDef> = TDef extends {
-	readonly types: { readonly enum: { readonly elementOrder: readonly (infer E)[] } };
+/**
+ * What a `sequence` input's config can hold besides its declared type (`BlockLogicTypes.ConfigSequenceShape`).
+ * Inferred rather than matched against a required `sequence`, so the generic definition every block is checked
+ * against widens too; otherwise it would be narrower than any block that sets the flag.
+ */
+type SequenceFlagOf<TTypes, TKey extends string> = TTypes extends {
+	readonly [k in TKey]?: { readonly sequence?: infer S };
 }
-	? E & (Primitives[keyof TDef["types"] & PrimitiveKeys] & defined)["default"]
-	: (Primitives[keyof TDef["types"] & PrimitiveKeys] & defined)["default"];
+	? Extract<S, BlockLogicTypes.ConfigSequenceShape>
+	: never;
+type ListFlagOf<TTypes> = TTypes extends { readonly vector3?: { readonly list?: infer L } } ? Extract<L, true> : never;
+type ConfigSequenceOf<TDef extends BlockLogicInputDef> =
+	| ([SequenceFlagOf<TDef["types"], "number">] extends [never] ? never : NumberSequence)
+	| ([SequenceFlagOf<TDef["types"], "color">] extends [never] ? never : ColorSequence)
+	| ([ListFlagOf<TDef["types"]>] extends [never] ? never : readonly Vector3[]);
+
+type ValueTypeByInputDef<TDef extends BlockLogicInputDef> =
+	| (TDef extends {
+			readonly types: { readonly enum: { readonly elementOrder: readonly (infer E)[] } };
+	  }
+			? E & (Primitives[keyof TDef["types"] & PrimitiveKeys] & defined)["default"]
+			: (Primitives[keyof TDef["types"] & PrimitiveKeys] & defined)["default"])
+	| ConfigSequenceOf<TDef>;
 
 type AllInputKeysToArgsObject<TDef extends BlockLogicInputDefs, TKeys extends keyof TDef = keyof TDef> = {
 	readonly [k in TKeys]: ValueTypeByInputDef<TDef[k]>;
@@ -155,6 +172,11 @@ type PrecomputedInputKeys = {
 	readonly scratchValues: unknown[];
 	readonly scratchTypes: unknown[];
 	readonly scratchChanged: boolean[];
+	/**
+	 * The block's input epoch at which every key was a constant input held by both caches. While that epoch is
+	 * current a read finds nothing changed, so a subscription that only runs on a change is skipped.
+	 */
+	settledAt?: number;
 };
 const precomputeInputKeys = (keys: readonly (string | number | symbol)[]): PrecomputedInputKeys => {
 	const names: string[] = [];
@@ -172,6 +194,8 @@ const precomputeInputKeys = (keys: readonly (string | number | symbol)[]): Preco
 
 	return { keys: names, types, changed, ticks, scratchValues: [], scratchTypes: [], scratchChanged: [] };
 };
+/** What `BlockLogic.variableInputs` is until a block has such an input; never written to */
+const noVariableInputs = new Set<string>();
 
 const inputValuesToFullObject = <TDef extends BlockLogicBothDefinitions, K extends keyof TDef["input"] & string>(
 	ctx: BlockLogicTickContext,
@@ -184,10 +208,11 @@ const inputValuesToFullObject = <TDef extends BlockLogicBothDefinitions, K exten
 	inputCachePrev: { [k in string]: unknown },
 	inputCacheNext: { [k in string]: unknown },
 	returnUndefinedIfUnchanged: boolean,
+	variable: ReadonlySet<string>,
+	epoch: number,
 ): AllInputKeysToObject<TDef["input"], K> | BlockLogicValueResults | undefined => {
 	const keys = pkeys.keys;
-	const keyCount = keys.size();
-	if (keyCount === 0) {
+	if (keys.size() === 0) {
 		return {} as never;
 	}
 
@@ -195,9 +220,31 @@ const inputValuesToFullObject = <TDef extends BlockLogicBothDefinitions, K exten
 	const scratchTypes = pkeys.scratchTypes;
 	const scratchChanged = pkeys.scratchChanged;
 	let anyChanged = false;
+	let settled = true;
 
-	for (let i = 0; i < keyCount; i++) {
+	// the bound is keys.size() itself: with a local as the bound, rbxtsc emits a while loop instead of a numeric for
+	for (let i = 0; i < keys.size(); i++) {
 		const k = keys[i];
+		const typeKey = pkeys.types[i];
+		const tickKey = pkeys.ticks[i];
+
+		// A constant input returns one value all ride, and that value is all the caches ever hold for it. So when
+		// the previous cache holds a value, the input is unchanged: the unchanged case of the code below, unfetched.
+		const held = inputCachePrev[k];
+		if (held !== undefined && !variable.has(k)) {
+			scratchValues[i] = held;
+			scratchTypes[i] = inputCachePrev[typeKey];
+			scratchChanged[i] = false;
+
+			if (inputCacheNext[tickKey] !== ctx.tick) {
+				inputCacheNext[k] = held;
+				inputCacheNext[tickKey] = ctx.tick;
+				inputCacheNext[typeKey] = inputCachePrev[typeKey];
+			}
+			continue;
+		}
+		settled = false;
+
 		const value = inputs[k as K].get(ctx);
 		if (isCustomBlockLogicValueResult(value)) {
 			return value;
@@ -210,7 +257,6 @@ const inputValuesToFullObject = <TDef extends BlockLogicBothDefinitions, K exten
 			equalToPrev = inputCachePrev[k] === value.value;
 		}
 
-		const typeKey = pkeys.types[i];
 		const changed = !equalToPrev || inputCachePrev[typeKey] !== value.type;
 		anyChanged ||= changed;
 
@@ -218,7 +264,6 @@ const inputValuesToFullObject = <TDef extends BlockLogicBothDefinitions, K exten
 		scratchTypes[i] = value.type;
 		scratchChanged[i] = changed;
 
-		const tickKey = pkeys.ticks[i];
 		if (inputCacheNext[tickKey] !== ctx.tick) {
 			inputCacheNext[k] = value.value;
 			inputCacheNext[tickKey] = ctx.tick;
@@ -226,12 +271,13 @@ const inputValuesToFullObject = <TDef extends BlockLogicBothDefinitions, K exten
 		}
 	}
 
+	if (settled) pkeys.settledAt = epoch;
 	if (returnUndefinedIfUnchanged && !anyChanged) {
 		return undefined;
 	}
 
 	const input: { [k in string | number | symbol]: unknown } = {};
-	for (let i = 0; i < keyCount; i++) {
+	for (let i = 0; i < keys.size(); i++) {
 		input[keys[i]] = scratchValues[i];
 		input[pkeys.types[i]] = scratchTypes[i];
 		input[pkeys.changed[i]] = scratchChanged[i];
@@ -251,6 +297,83 @@ export type BlockLogicArgs = {
 	readonly instance?: BlockModel;
 };
 
+type TickSubscription = { readonly callback: (ctx: BlockLogicTickContext) => void; dead?: boolean };
+/**
+ * `ArgsSignal` for the per-tick signals, which fire with one argument: its rest parameter compiles to a new table on
+ * every fire, subscribed or not. Its self-call guard is left out, as both signals fire after their once-per-tick check.
+ */
+class TickSignal {
+	private readonly subscribed: TickSubscription[] = [];
+	private readonly errorHandler = (err: unknown) => {
+		warn(
+			`Exception in signal ${tostring(this).sub("table: ".size() + 1)} handling ${tostring(this.firingSub).sub("function: ".size() + 1)}:\n${err}`,
+			`\nat`,
+			debug.traceback(undefined, 2),
+		);
+
+		return err;
+	};
+	private firingSub?: defined;
+	private firing = 0;
+	private hasDead = false;
+
+	Connect(callback: (ctx: BlockLogicTickContext) => void): SignalConnection {
+		const entry: TickSubscription = { callback };
+		this.subscribed.push(entry);
+
+		const signal = this;
+		return {
+			Disconnect() {
+				if (entry.dead) return;
+				entry.dead = true;
+
+				if (signal.firing > 0) {
+					signal.hasDead = true;
+					return;
+				}
+
+				const index = signal.subscribed.indexOf(entry);
+				if (index !== -1) signal.subscribed.remove(index);
+			},
+		};
+	}
+	private finishFiring() {
+		this.firing--;
+		if (this.firing > 0 || !this.hasDead) return;
+
+		this.hasDead = false;
+		const subs = this.subscribed;
+		let kept = 0;
+		for (let i = 0; i < subs.size(); i++) {
+			const sub = subs[i];
+			if (sub.dead) continue;
+			subs[kept++] = sub;
+		}
+		while (subs.size() > kept) subs.pop();
+	}
+	Fire(ctx: BlockLogicTickContext): void {
+		const subs = this.subscribed;
+		const count = subs.size();
+		if (count === 0) return;
+
+		this.firing++;
+		for (let i = 0; i < count; i++) {
+			const sub = subs[i];
+			if (sub.dead) continue;
+
+			this.firingSub = sub.callback;
+			const [success, result] = xpcall(sub.callback, this.errorHandler, ctx);
+			if (!success) {
+				this.finishFiring();
+				error(result, 2);
+			}
+		}
+
+		this.firingSub = undefined;
+		this.finishFiring();
+	}
+}
+
 export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends Component {
 	private readonly _input: Writable<ReadonlyBlockLogicValues<TDef["input"]>>;
 	readonly input: ReadonlyBlockLogicValues<TDef["input"]>;
@@ -258,8 +381,8 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 	private readonly _output: OutputBlockLogicValues<TDef["output"]>;
 	protected readonly output: OutputBlockLogicValues<TDef["output"]>;
 
-	private readonly ticked = new ArgsSignal<[ctx: BlockLogicTickContext]>();
-	private readonly recalculated = new ArgsSignal<[ctx: BlockLogicTickContext]>();
+	private readonly ticked = new TickSignal();
+	private readonly recalculated = new TickSignal();
 
 	readonly instance?: BlockModel;
 
@@ -420,6 +543,7 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 						this.definition.input[key],
 						outputBlock,
 						cfg.config.connectionName,
+						() => this.disableAndBurn(),
 					),
 				);
 				continue;
@@ -436,7 +560,11 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 
 			const storageCtor = LogicValueStorages[cfg.type];
 			const storage = new storageCtor(cfg.config as never, def as never);
-			this.replaceInput(key, storage);
+			storage.owner = this;
+			// Only an input's first storage counts as constant: nothing of the input can have been cached before it.
+			if (this._input[key] === UnsetBlockLogicValueStorage)
+				this._input[key as keyof TDef["input"]] = storage as never;
+			else this.replaceInput(key, storage);
 		}
 	}
 
@@ -449,10 +577,21 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 		}
 
 		this._input[key] = value;
+		if (this.variableInputs === noVariableInputs) this.variableInputs = new Set();
+		this.variableInputs.add(key as string);
+		this.inputEpoch++;
+	}
+	/** @deprecated Internal use only: a storage made from config was written to, so its input is no longer constant */
+	inputWritten(storage: unknown) {
+		for (const [key, input] of pairs(this._input)) {
+			if (input !== storage) continue;
+			this.replaceInput(key, input);
+		}
 	}
 
 	private calculatingRightNow = false;
 	private isGarbage = false;
+	private refreshedTick?: number;
 	getOutputValue(
 		ctx: BlockLogicTickContext,
 		key: keyof typeof this.output,
@@ -467,8 +606,10 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 		}
 
 		this.calculatingRightNow = true;
-		if (this.isEnabled()) {
-			this.recalculate(ctx);
+		// a second refresh in one tick returns at once, in both refreshOutputs
+		if (this.refreshedTick !== ctx.tick && this.isEnabled()) {
+			this.refreshOutputs(ctx);
+			this.refreshedTick = ctx.tick;
 		}
 
 		if (this.isGarbage) {
@@ -480,6 +621,11 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 
 		this.calculatingRightNow = false;
 		return value;
+	}
+
+	/** What a read of an output, and the runner for a register, run first */
+	refreshOutputs(ctx: BlockLogicTickContext): void {
+		this.recalculate(ctx);
 	}
 
 	/** @deprecated Internal use only */
@@ -558,6 +704,13 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 
 	private readonly inputCache1: { [k in string]: unknown } = {};
 	private readonly inputCache2: { [k in string]: unknown } = {};
+	/**
+	 * Inputs that are wired, were replaced, or had the storage made from config written to (a key control does
+	 * that). Every other input is constant: it is unset, or on that storage, which returns one value all ride.
+	 */
+	private variableInputs = noVariableInputs;
+	/** Raised when an input is replaced or an input cache is cleared: only then can a constant input read as changed again */
+	private inputEpoch = 0;
 	private executeFuncWithValues<TKeys extends keyof TDef["input"]>(
 		ctx: BlockLogicTickContext,
 		pkeys: PrecomputedInputKeys,
@@ -567,13 +720,28 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 	) {
 		// alternating between caches so that multiple calls to this in the same tick don't get stuck thinking the values aren't changed
 		const evenTick = ctx.tick % 2 === 0;
+		const cacheNext = evenTick ? this.inputCache2 : this.inputCache1;
+
+		const epoch = this.inputEpoch;
+		if (skipIfUnchanged && pkeys.settledAt === epoch) {
+			// Nothing to read, but a read also marks its inputs as cached this tick, and that mark is what keeps
+			// an input cleared later in the tick from being cached again before the next one.
+			for (const tickKey of pkeys.ticks) {
+				cacheNext[tickKey] = ctx.tick;
+			}
+
+			return;
+		}
+
 		const inputs = inputValuesToFullObject(
 			ctx,
 			this.input,
 			pkeys,
 			evenTick ? this.inputCache1 : this.inputCache2,
-			evenTick ? this.inputCache2 : this.inputCache1,
+			cacheNext,
 			skipIfUnchanged,
+			this.variableInputs,
+			epoch,
 		);
 
 		if (!inputs) return;
@@ -584,6 +752,7 @@ export abstract class BlockLogic<TDef extends BlockLogicBothDefinitions> extends
 				this.inputCache1[k] = undefined;
 				this.inputCache2[k] = undefined;
 			}
+			this.inputEpoch++;
 
 			return;
 		}
@@ -808,44 +977,97 @@ export abstract class InstanceBlockLogic<
 /** Block logic that calculates its output only based on its logical inputs (ADD, MUX, converters, etc.) */
 export abstract class CalculatableBlockLogic<TDef extends BlockLogicBothDefinitions> extends BlockLogic<TDef> {
 	private currentCustomResult?: BlockLogicValueResults;
+	// an input without a value: propagate = outputs take AVAILABLELATER/GARBAGE, GARBAGE burns;
+	// partial = calculate gets undefined, a GARBAGE input keeps its last value; hold = outputs kept
+	protected readonly missingInputs: "propagate" | "partial" | "hold" = "propagate";
 
-	constructor(definition: TDef, args: BlockLogicArgs) {
-		super(definition, args);
+	private unset(results: BlockLogicValueResults) {
+		this.currentCustomResult = results;
 
-		const unset = (results: BlockLogicValueResults) => {
-			this.currentCustomResult = results;
+		if (results === BlockLogicValueResults.garbage) {
+			this.disableAndBurn();
+		}
 
-			if (results === BlockLogicValueResults.garbage) {
-				this.disableAndBurn();
-			}
-
-			for (const [, v] of pairs(this.output)) {
-				v.unset();
-			}
-		};
-
-		this.onRecalcInputs((inputs, ctx) => {
-			const results = this.calculate(inputs, ctx);
-			if (isCustomBlockLogicValueResult(results)) {
-				unset(results);
-				return;
-			}
-
-			this.currentCustomResult = undefined;
-			for (const [k, v] of pairs(results)) {
-				this.output[k].set(v.type, v.value);
-			}
-		}, unset);
+		for (const [, v] of pairs(this.output)) {
+			v.unset();
+		}
 	}
 
 	override getOutputValue(
 		ctx: BlockLogicTickContext,
 		key: keyof TDef["output"],
 	): TypedLogicValue<TDef["output"][keyof TDef["output"]]["types"][number]> | BlockLogicValueResults {
-		// super() call should happen before checking this.currentCustomResult for nil since it ticks
+		// super() call should happen before checking this.currentCustomResult for nil since it calculates
 		const result = super.getOutputValue(ctx, key);
 
 		return this.currentCustomResult ?? result;
+	}
+
+	private evaluatedTick?: number;
+	private inputKeys?: PrecomputedInputKeys;
+	private readonly computedValues: unknown[] = []; // inputs the stored outputs came from, while computed
+	private readonly computedTypes: unknown[] = [];
+	private computed = false;
+	override refreshOutputs(ctx: BlockLogicTickContext) {
+		if (this.evaluatedTick === ctx.tick) return;
+		this.evaluatedTick = ctx.tick;
+
+		const pkeys = (this.inputKeys ??= precomputeInputKeys(Objects.keys(this.input)));
+		const keys = pkeys.keys;
+		const values = this.computedValues;
+		const types = this.computedTypes;
+		const changed = pkeys.scratchChanged;
+		let anyChanged = keys.size() === 0 || !this.computed;
+
+		for (let i = 0; i < keys.size(); i++) {
+			const value = (this.input as { readonly [k in string]: ReadonlyLogicValueStorage<PrimitiveKeys> })[
+				keys[i]
+			].get(ctx);
+			let incoming: unknown;
+			let incomingType: unknown;
+			if (isCustomBlockLogicValueResult(value)) {
+				if (this.missingInputs !== "partial") {
+					this.computed = false;
+					if (this.missingInputs === "propagate") this.unset(value);
+					return;
+				}
+				if (value === BlockLogicValueResults.garbage) {
+					changed[i] = false;
+					continue;
+				}
+			} else {
+				incoming = value.value;
+				incomingType = value.type;
+			}
+
+			const prev = values[i];
+			const differs = (isnan(incoming) ? !isnan(prev) : prev !== incoming) || types[i] !== incomingType;
+			changed[i] = differs;
+			anyChanged ||= differs;
+			values[i] = incoming;
+			types[i] = incomingType;
+		}
+
+		if (!anyChanged) return;
+		this.computed = true;
+
+		const inputs: { [k in string]: unknown } = {};
+		for (let i = 0; i < keys.size(); i++) {
+			inputs[keys[i]] = values[i];
+			inputs[pkeys.types[i]] = types[i];
+			inputs[pkeys.changed[i]] = changed[i];
+		}
+
+		const results = this.calculate(inputs as never, ctx);
+		if (isCustomBlockLogicValueResult(results)) {
+			this.unset(results);
+			return;
+		}
+
+		this.currentCustomResult = undefined;
+		for (const [k, v] of pairs(results)) {
+			this.output[k].set(v.type, v.value);
+		}
 	}
 
 	protected abstract calculate(

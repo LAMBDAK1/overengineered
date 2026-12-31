@@ -93,12 +93,17 @@ const replicate = ({ block, willDisintegrate }: ReplicateData) => {
 	const colbox = block.FindFirstChild("ColBox") as BasePart | undefined;
 	if (!colbox) return;
 
+	// read before the weld goes
+	const anchored = colbox.AssemblyRootPart?.Anchored === true;
+
 	colbox.FindFirstChild("WeldTop")?.Destroy();
 	for (const decal of colbox.GetChildren()) {
 		if (decal.IsA("Decal")) decal.Transparency = 1; // hide decals or else forever death
 	}
 
-	if (!willDisintegrate) return;
+	// the sender's push on a half freed from an anchored assembly lands at the handoff, and goes to whatever is
+	// left of the assembly if the half is gone by then: the server destroys those, after the handoff
+	if (!willDisintegrate || anchored) return;
 	task.spawn(() => {
 		task.wait();
 		block.FindFirstChild("Top")?.Destroy();
@@ -132,13 +137,9 @@ class Logic extends InstanceBlockLogic<typeof definition, PropellantBlock> {
 		this.on(({ propel, force, symmetric, disintegrating }) => {
 			if (!propel) return;
 
-			// an anchored assembly is the server's, so a push from here would do nothing: the server pushes
-			// whatever half the break frees
-			const anchored = top.AssemblyRootPart?.Anchored === true;
-
 			// before the send, not after: sendOrBurn runs `replicate` locally and synchronously, and that is
-			// where WeldTop goes
-			if (!anchored) {
+			// where WeldTop goes. An anchored assembly has no velocity to keep
+			if (top.AssemblyRootPart?.Anchored !== true) {
 				PartUtils.pinAssemblyVelocity(top);
 				PartUtils.pinAssemblyVelocity(bottom);
 
@@ -162,16 +163,17 @@ class Logic extends InstanceBlockLogic<typeof definition, PropellantBlock> {
 			notifyAssemblySplit(this.instance);
 
 			// the impulse stays out of the synchronizer: only the owning client holds network ownership of
-			// these parts, so it is the only one whose push counts
-			if (!anchored) {
-				const impulse = math.max(1, scale) * force;
-				if (!symmetric) {
-					top.ApplyImpulse(top.CFrame.UpVector.mul(impulse));
-				} else {
-					top.ApplyImpulse(top.CFrame.UpVector.mul(impulse / 2));
-					bottom.ApplyImpulse(bottom.CFrame.UpVector.mul(impulse / 2));
-				}
-			}
+			// these parts, so it is the only one whose push counts. A half the break frees from an anchored
+			// assembly is the server's until the handoff, and the engine holds this push until then
+			const impulse = math.max(1, scale) * force;
+			const share = symmetric ? impulse / 2 : impulse;
+			const push = (half: BasePart) => {
+				// still welded to an anchored part
+				if (half.AssemblyRootPart?.Anchored === true) return;
+				half.ApplyImpulse(half.CFrame.UpVector.mul(share));
+			};
+			push(top);
+			if (symmetric) push(bottom);
 
 			this.disable();
 		});
@@ -183,12 +185,34 @@ Logic.propel2c.invoked.Connect(({ block }) => {
 	PartUtils.unpinAssemblyVelocity(block.FindFirstChild("Bottom"));
 });
 
+const page = BlockCreation.page(
+	(article) => {
+		article.addPage("Firing");
+		{
+			article.addHeader("One push each time in ride mode");
+			article.addBody(
+				"When <b>Propel</b> turns true, the top half of the charge comes loose and the charge gives a single push. It works once each time you enter ride mode.",
+			);
+			article.addBody(
+				`<b>Force</b> sets how hard the push is, up to ${forceClamp.max}. Scaling the charge up multiplies it by how much its volume grew.`,
+			);
+			article.addHeader("Settings");
+			article.addBody(
+				"<b>Symmetric</b> splits the push evenly between both halves, driving them apart in opposite directions. With it off, the whole push goes to the top half, out of its top face.",
+			);
+			article.addBody("<b>Disintegrating</b> makes both halves of the charge disappear after it fires.");
+		}
+	},
+	{ family: "Propellant Charges" },
+);
+
 const logic: BlockLogicInfo = { definition, ctor: Logic, events };
 const search = { partialAliases: ["gunpowder", "explosive"] };
 const list: BlockBuildersWithoutIdAndDefaults = {
 	propellantblock: {
 		displayName: "Propellant Charge",
 		description: "A single use propellant that propels things",
+		page,
 		limitFamily: "propellant",
 		logic,
 		search,
@@ -196,6 +220,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 	cylindricalpropellant: {
 		displayName: "Cylindrical Propellant Charge",
 		description: "Propels things, but cylindrically",
+		page,
 		limitFamily: "propellant",
 		logic,
 		search,

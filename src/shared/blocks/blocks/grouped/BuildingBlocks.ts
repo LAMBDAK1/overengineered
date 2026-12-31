@@ -1,4 +1,5 @@
 import { BlockCreation } from "shared/blocks/BlockCreation";
+import { BlockLimits } from "shared/blocks/BlockLimits";
 import type { BlockBuildersWithoutIdAndDefaults } from "shared/blocks/Block";
 
 const blocks: BlockBuildersWithoutIdAndDefaults = {
@@ -7,6 +8,7 @@ const blocks: BlockBuildersWithoutIdAndDefaults = {
 		displayName: "Block",
 		description: "Makes you question why every engineering game has it",
 		weldRegionsSource: BlockCreation.WeldRegions.fAutomatic("cube"),
+		search: { aliases: ["beam2x1", "beam 2x1", "beam3x1", "beam 3x1", "beam4x1", "beam 4x1"] },
 	},
 	truss: {
 		displayName: "Truss",
@@ -98,8 +100,7 @@ const balls: BlockBuildersWithoutIdAndDefaults = {
 	},
 	hollowball8: {
 		displayName: "Hollow 1/8 Ball",
-		description:
-			"I feel like there a way to make a joke about the name, but I can't really figure it out like with the non-hollow version..",
+		description: "There must be a joke about the name, but I can't figure it out..",
 		search: { partialAliases: ["circle", "sphere"] },
 		mirror: { behaviour: "tetra" },
 	},
@@ -125,6 +126,27 @@ const beams: BlockBuildersWithoutIdAndDefaults = {
 	},
 };
 
+const grates: BlockBuildersWithoutIdAndDefaults = {
+	meshgrate: {
+		displayName: "Mesh Grate",
+		description: "A fence that is lying down",
+		weldRegionsSource: BlockCreation.WeldRegions.fAutomatic("cube"),
+		search: { partialAliases: ["grating", "wire", "fence", "net"] },
+	},
+	gridgrate: {
+		displayName: "Grid Grate",
+		description: "Do not drop your keys here",
+		weldRegionsSource: BlockCreation.WeldRegions.fAutomatic("cube"),
+		search: { partialAliases: ["grating", "walkway", "floor"] },
+	},
+	bargrate: {
+		displayName: "Bar Grate",
+		description: "Goes well with a drain, or a prison",
+		weldRegionsSource: BlockCreation.WeldRegions.fAutomatic("cube"),
+		search: { partialAliases: ["grating", "drain", "vent", "grille"] },
+	},
+};
+
 const cornerWedges: BlockBuildersWithoutIdAndDefaults = {
 	concavecornerwedge: {
 		displayName: "Concave Corner Wedge",
@@ -143,6 +165,16 @@ const cornerWedges: BlockBuildersWithoutIdAndDefaults = {
 		description: "A simple corner wedge",
 
 		mirror: { behaviour: "cornerwedge" },
+		search: {
+			aliases: [
+				"cornerwedge2x1",
+				"corner wedge 2x1",
+				"cornerwedge3x1",
+				"corner wedge 3x1",
+				"cornerwedge4x1",
+				"corner wedge 4x1",
+			],
+		},
 	},
 	cornerwedge2x1: {
 		displayName: "Corner Wedge 2x1",
@@ -167,7 +199,7 @@ const cornerWedges: BlockBuildersWithoutIdAndDefaults = {
 	},
 	innercorner: {
 		displayName: "Inner Corner",
-		description: "An inner corner. Some long time ago it was called an Inner Wedge.. Good times!",
+		description: "An inner corner. Long ago it was called an Inner Wedge.. Good times!",
 
 		mirror: { behaviour: "offset270" },
 	},
@@ -176,6 +208,16 @@ const cornerWedges: BlockBuildersWithoutIdAndDefaults = {
 		description: "This name was chosen just to make the searching more inconvenient",
 
 		mirror: { behaviour: "innertetra" },
+		search: {
+			aliases: [
+				"innertetra2x1",
+				"inner tetra 2x1",
+				"innertetra3x1",
+				"inner tetra 3x1",
+				"innertetra4x1",
+				"inner tetra 4x1",
+			],
+		},
 	},
 	innertetra2x1: {
 		displayName: "Inner Tetra 2x1",
@@ -201,12 +243,22 @@ const cornerWedges: BlockBuildersWithoutIdAndDefaults = {
 	tetrahedron: {
 		displayName: "Tetrahedron",
 		description: "The simplest polyhedron, the faces of which are four triangles",
-		search: { partialAliases: ["triangle wedge"] },
+		search: {
+			aliases: [
+				"tetrahedron2x1",
+				"tetrahedron 2x1",
+				"tetrahedron3x1",
+				"tetrahedron 3x1",
+				"tetrahedron4x1",
+				"tetrahedron 4x1",
+			],
+			partialAliases: ["triangle wedge"],
+		},
 		mirror: { behaviour: "tetra" },
 	},
 	tetrahedron2x1: {
 		displayName: "Tetrahedron 2x1",
-		description: "The simplest polyhedron, whose faces are four triangles, but slightly longer",
+		description: "The simplest polyhedron, with four triangle faces, but slightly longer",
 		hidden: true,
 		mirror: { behaviour: "tetra" },
 	},
@@ -218,7 +270,7 @@ const cornerWedges: BlockBuildersWithoutIdAndDefaults = {
 	},
 	tetrahedron4x1: {
 		displayName: "Tetrahedron 4x1",
-		description: "The simplest polyhedron, whose faces are four triangles, but unfathomably longer",
+		description: "The simplest polyhedron, four triangle faces, but unfathomably longer",
 		hidden: true,
 		mirror: { behaviour: "tetra" },
 	},
@@ -243,6 +295,16 @@ const cornerWedges: BlockBuildersWithoutIdAndDefaults = {
 		description: "A corner wedge, but it's.. half.. the size?",
 
 		mirror: { behaviour: "normal", replacementId: "halfcornerwedge1x1mirrored" },
+		search: {
+			aliases: [
+				"halfcornerwedge2x1",
+				"half corner wedge 2x1",
+				"halfcornerwedge3x1",
+				"half corner wedge 3x1",
+				"halfcornerwedge4x1",
+				"half corner wedge 4x1",
+			],
+		},
 	},
 	halfcornerwedge2x1: {
 		displayName: "Half Corner Wedge 2x1",
@@ -270,6 +332,16 @@ const cornerWedges: BlockBuildersWithoutIdAndDefaults = {
 		description: "Same halved corner wedge, but mirrored!",
 
 		mirror: { behaviour: "normal", replacementId: "halfcornerwedge1x1" },
+		search: {
+			aliases: [
+				"halfcornerwedge2x1mirrored",
+				"half corner wedge 2x1 (mirrored)",
+				"halfcornerwedge3x1mirrored",
+				"half corner wedge 3x1 (mirrored)",
+				"halfcornerwedge4x1mirrored",
+				"half corner wedge 4x1 (mirrored)",
+			],
+		},
 	},
 	halfcornerwedge2x1mirrored: {
 		displayName: "Half Corner Wedge 2x1 (Mirrored)",
@@ -388,25 +460,42 @@ const cylinders: BlockBuildersWithoutIdAndDefaults = {
 	cylinder1x1: {
 		displayName: "Cylinder",
 		description: "A simple cylinder",
+		rims: { part: "cy", sides: 24 },
+		search: {
+			aliases: ["cylinder1x2", "cylinder 1x2", "cylinder2x1", "cylinder 2x1", "cylinder2x2", "cylinder 2x2"],
+		},
 	},
 	cylinder1x2: {
 		displayName: "Cylinder 1x2",
 		description: "A not-so-simple cylinder",
+		rims: { part: "cy", sides: 24 },
 		hidden: true,
 	},
 	cylinder2x1: {
 		displayName: "Cylinder 2x1",
 		description: "A wider sibling of 1x1 cylinder",
+		rims: { part: "cy", sides: 24 },
 		hidden: true,
 	},
 	cylinder2x2: {
 		displayName: "Cylinder 2x2",
 		description: "A bigger sibling of 2x1 cylinder",
+		rims: { part: "cy", sides: 24 },
 		hidden: true,
 	},
 	halfcylinder1x1: {
 		displayName: "Half Cylinder",
 		description: "A half of a sibling of 1x1 cylinder",
+		search: {
+			aliases: [
+				"halfcylinder1x2",
+				"half cylinder 1x2",
+				"halfcylinder2x1",
+				"half cylinder 2x1",
+				"halfcylinder2x2",
+				"half cylinder 2x2",
+			],
+		},
 	},
 	halfcylinder1x2: {
 		displayName: "Half Cylinder 1x2",
@@ -433,6 +522,11 @@ const cylinders: BlockBuildersWithoutIdAndDefaults = {
 		displayName: "Hollow Cylinder",
 		description: "A complicated cylinder",
 		search: { partialAliases: ["tube", "pipe"] },
+	},
+	rigidtube: {
+		displayName: "Rigid Tube",
+		description: "One ribbed segment of tube that keeps its shape",
+		search: { partialAliases: ["tube", "pipe", "hose", "duct"] },
 	},
 	hollowcylinderhalf: {
 		displayName: "Hollow Cylinder Half",
@@ -517,29 +611,27 @@ const cylinders: BlockBuildersWithoutIdAndDefaults = {
 
 	cylinderto1x1cubeconnector: {
 		displayName: "Cylinder To 1x1 Cube Connector",
-		description: "A connector to connect your connections between cylinder connection and cube connection",
+		description: "A connector to connect your cylinder and cube connections",
 	},
 	cylinderto2x1cubeconnector: {
 		displayName: "Cylinder To 2x1 Cube Connector",
-		description: "A connector to connect your connections between cylinder connection and cube connection but wide",
+		description: "A connector to connect your cylinder and cube connections but wide",
 	},
 	cylinderto2x2cubeconnector: {
 		displayName: "Cylinder To 2x2 Cube Connector",
-		description: "A connector to connect your connections between cylinder connection and cube connection but big",
+		description: "A connector to connect your cylinder and cube connections but big",
 	},
 	cylinderto2x4cubeconnector: {
 		displayName: "Cylinder To 2x4 Cube Connector",
-		description:
-			"A connector to connect your connections between cylinder connection and cube connection but increased in size",
+		description: "A connector to connect your cylinder and cube connections but bigger",
 	},
 	halfcylinderto1x1cubeconnector: {
 		displayName: "Half Cylinder To 1x1 Cube Connector",
-		description:
-			"A connector to connect your connections between cylinder connection and cube connection but some sizes were halved",
+		description: "A connector to connect your cylinder and cube connections but halved",
 	},
 	halfcylinderto1xhalfcubeconnector: {
 		displayName: "Half Cylinder To 1xHalf Cube Connector",
-		description: "A connector to connect your connections but I'm getting tired of making the descriptions",
+		description: "A connector, but I'm getting tired of making the descriptions",
 	},
 	halfcylinderto2x2cubeconnector: {
 		displayName: "Half Cylinder To 2x2 Cube Connector",
@@ -552,13 +644,11 @@ const cylinders: BlockBuildersWithoutIdAndDefaults = {
 
 	cylinderto2x2cubehollowconnector: {
 		displayName: "Cylinder To 2x2 Cube Hollow Connector",
-		description:
-			"A connector to connect your connections between cylinder connection and cube connection but big and hollow",
+		description: "A connector for cylinder and cube connections but big and hollow",
 	},
 	cylinderto2x4cubehollowconnector: {
 		displayName: "Cylinder To 2x4 Cube Hollow Connector",
-		description:
-			"A connector to connect your connections between cylinder connection and cube connection but increased in size but hollow",
+		description: "A connector for cylinder and cube connections but bigger but hollow",
 	},
 	halfcylinderto2x2cubehollowconnector: {
 		displayName: "Half Cylinder To 2x2 Cube Hollow Connector",
@@ -571,23 +661,19 @@ const cylinders: BlockBuildersWithoutIdAndDefaults = {
 
 	cylinderto1x1cubehollowconnector: {
 		displayName: "Cylinder To 1x1 Cube Hollow Connector",
-		description:
-			"A connector to connect your connections between cylinder connection and cube connection but hollow",
+		description: "A connector to connect your cylinder and cube connections but hollow",
 	},
 	cylinderto2x1cubehollowconnector: {
 		displayName: "Cylinder To 2x1 Cube Hollow Connector",
-		description:
-			"A connector to connect your connections between cylinder connection and cube connection but wide but hollow",
+		description: "A connector for cylinder and cube connections but wide but hollow",
 	},
 	halfcylinderto1x1cubehollowconnector: {
 		displayName: "Half Cylinder To 1x1 Cube Hollow Connector",
-		description:
-			"A connector to connect your connections between cylinder connection and cube connection but some sizes were halved but hollow",
+		description: "A connector for cylinder and cube connections but halved but hollow",
 	},
 	halfcylinderto1xhalfcubehollowconnector: {
 		displayName: "Half Cylinder To 1xHalf Cube Hollow Connector",
-		description:
-			"A connector to connect your connections but I'm getting tired of making the descriptions but hollow",
+		description: "A connector, but I'm getting tired of the descriptions, but hollow",
 	},
 	hollowcylinder1hole: {
 		displayName: "Hollow Cylinder 1 Hole",
@@ -663,6 +749,7 @@ const wedges: BlockBuildersWithoutIdAndDefaults = {
 		limitFamily: "basic",
 		displayName: "Wedge",
 		description: "A simple wedge",
+		search: { aliases: ["wedge1x2", "wedge 1x2", "wedge1x3", "wedge 1x3", "wedge1x4", "wedge 1x4"] },
 	},
 	wedge1x2: {
 		limitFamily: "basic",
@@ -685,6 +772,16 @@ const wedges: BlockBuildersWithoutIdAndDefaults = {
 	halfwedge1x1: {
 		displayName: "Half Wedge",
 		description: "A wedge 1x1, but it's.. half.. the size?",
+		search: {
+			aliases: [
+				"halfwedge1x2",
+				"half wedge 1x2",
+				"halfwedge1x3",
+				"half wedge 1x3",
+				"halfwedge1x4",
+				"half wedge 1x4",
+			],
+		},
 	},
 	halfwedge1x2: {
 		displayName: "Half Wedge 1x2",
@@ -724,7 +821,7 @@ const random: BlockBuildersWithoutIdAndDefaults = {
 		displayName: "Makster",
 		description: "Crustacean Gaming",
 		limit: 0,
-		secret: true,
+		requirements: BlockLimits.grantedOnly,
 	},
 };
 
@@ -732,6 +829,7 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 	...blocks,
 	...balls,
 	...beams,
+	...grates,
 	...cornerWedges,
 	...cones,
 	...cylinders,

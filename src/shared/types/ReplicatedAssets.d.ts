@@ -1,6 +1,8 @@
 interface ReplicatedStorage {
 	Modules: Folder & {
-		vLuau: ModuleScript;
+		vLuau: ModuleScript & {
+			Fiu: ModuleScript;
+		};
 	};
 	Assets: Folder & {
 		Atmosphere: Folder & {
@@ -81,7 +83,11 @@ interface ReplicatedStorage {
 			Fire: Folder;
 			Explosion: Folder;
 			Sparks: ParticleEmitter;
+			Sweat: ParticleEmitter;
 			VaporCone: ParticleEmitter;
+			ShockCone: BasePart;
+			ParachuteCanopyRig: MeshPart;
+			GliderCanopy: MeshPart;
 		};
 		Sounds: Folder & {
 			Impact: Folder & {
@@ -94,6 +100,7 @@ interface ReplicatedStorage {
 			Effects: Folder & {
 				Underwater: EqualizerSoundEffect;
 				Supersonic: EqualizerSoundEffect;
+				Rain: Sound;
 			};
 			Supersonic: SoundGroup & {
 				SonicBoom: Sound;
@@ -101,6 +108,10 @@ interface ReplicatedStorage {
 				VeryDistant: Sound;
 			};
 			Explosion: Folder & { [key: string]: Sound };
+			Rail: Folder;
+			RailCrossing: Folder & {
+				Bell: Sound;
+			};
 		};
 		Guis: Folder & {
 			PlotOwnerGui: BillboardGui & {
@@ -119,6 +130,8 @@ interface ReplicatedStorage {
 				readonly Distance: TextLabel;
 				readonly ImageLabel: ImageLabel;
 			};
+			CheckpointGui: SurfaceGui;
+			ChatBubbles: BillboardGui;
 		};
 		Wires: Folder & {
 			readonly WireMarker: BillboardGui & {
@@ -153,3 +166,7 @@ type RotateHandles = Part & {
 	readonly SelectionBox: SelectionBox;
 	readonly Center: BasePart;
 };
+
+interface StarterPlayer {
+	readonly StarterCharacterScripts: StarterCharacterScripts;
+}

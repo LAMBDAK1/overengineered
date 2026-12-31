@@ -21,6 +21,10 @@ class TutorialsService extends HostedService {
 		super();
 	}
 
+	isRunning(): boolean {
+		return this.runningTutorial !== undefined;
+	}
+
 	/** Run the provided tutorial. Yields until the tutorial end. */
 	run(tutorial: TutorialDescriber, config?: { readonly allowClosing: boolean }): void {
 		if (this.runningTutorial) {
@@ -41,7 +45,14 @@ class TutorialsService extends HostedService {
 			controller.enable();
 
 			let finished = true;
-			for (const func of parts) {
+			for (let step = 0; step < parts.size(); step++) {
+				const func = parts[step];
+				CustomRemotes.tutorial.progress.send({
+					tutorial: tutorial.name,
+					step,
+					total: parts.size(),
+					firstTime: false,
+				});
 				try {
 					const parts = func();
 					const result = controller.waitPart(...parts);

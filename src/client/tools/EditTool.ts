@@ -1,8 +1,10 @@
-import { HttpService, Workspace } from "@rbxts/services";
+import { HttpService, RunService, Workspace } from "@rbxts/services";
+import { isOutOfReach } from "client/CursorService";
 import { MaterialColorEditControl } from "client/gui/buildmode/MaterialColorEditControl";
 import { LogControl } from "client/gui/static/LogControl";
 import { BlockEditor } from "client/tools/additional/BlockEditor";
 import { BlockGhoster } from "client/tools/additional/BlockGhoster";
+import { BlockMirrorer } from "client/tools/additional/BlockMirrorer";
 import { MultiBlockHighlightedSelector } from "client/tools/highlighters/MultiBlockHighlightedSelector";
 import { SelectedBlocksHighlighter } from "client/tools/highlighters/SelectedBlocksHighlighter";
 import { ToolBase } from "client/tools/ToolBase";
@@ -11,7 +13,9 @@ import { Keybinds } from "engine/client/Keybinds";
 import { Component } from "engine/shared/component/Component";
 import { ComponentChild } from "engine/shared/component/ComponentChild";
 import { ComponentDisabler } from "engine/shared/component/ComponentDisabler";
+import { GameMaterials } from "engine/shared/data/Materials";
 import { Element } from "engine/shared/Element";
+import { EventHandler } from "engine/shared/event/EventHandler";
 import { ObservableCollectionSet } from "engine/shared/event/ObservableCollection";
 import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { BB } from "engine/shared/fixes/BB";
@@ -21,11 +25,14 @@ import { BuildingManager } from "shared/building/BuildingManager";
 import { SharedBuilding } from "shared/building/SharedBuilding";
 import { Colors } from "shared/Colors";
 import { PartUtils } from "shared/utils/PartUtils";
+import { VectorUtils } from "shared/utils/VectorUtils";
 import type { MainScreenLayout } from "client/gui/MainScreenLayout";
 import type { ActionController } from "client/modes/build/ActionController";
 import type { BuildingMode } from "client/modes/build/BuildingMode";
 import type { ClientBuilding, ClientBuildingTypes } from "client/modes/build/ClientBuilding";
 import type { Theme } from "client/Theme";
+import type { KeybindDefinition } from "engine/client/Keybinds";
+import type { GameMaterialId } from "engine/shared/data/Materials";
 import type { SharedPlot } from "shared/building/SharedPlot";
 
 const placeToBlockRequest = (block: BlockModel): PlaceBlockRequestWithUuid => {
@@ -150,24 +157,44 @@ namespace Controllers {
 	export class Edit extends Component {
 		private submitted = false;
 		private readonly editor: BlockEditor;
+		private readonly mirrorMode: MirrorMode;
+		/** Found before anything moves: the preview moves them, so they are no longer where a reflection lands */
+		private readonly twins: readonly {
+			readonly block: BlockModel;
+			readonly source: BlockModel;
+			readonly combination: number;
+			readonly origPosition: CFrame;
+			readonly origScale: Vector3;
+		}[];
+		private readonly twinPreviews: readonly SharedBuilding.BlockPreview[];
 
 		constructor(
-			tool: EditTool,
+			private readonly tool: EditTool,
 			private readonly plot: SharedPlot,
 			selected: readonly BlockModel[],
-			startMode: "move" | "rotate" | "scale",
+			startMode: "move" | "drag" | "rotate" | "scale",
 			@inject private readonly clientBuilding: ClientBuilding,
 			@inject private readonly blockList: BlockList,
 			@inject di: DIContainer,
 		) {
 			super();
+			this.mirrorMode = tool.mirrorMode.get();
+			const sources = selected.map((b) => ({
+				instance: b,
+				pivot: b.GetPivot(),
+				scale: BlockManager.manager.scale.get(b),
+			}));
+			this.twins = BuildingManager.getMirrorTwins(plot, sources, this.mirrorMode, blockList).map((twin) => ({
+				...twin,
+				origPosition: twin.block.GetPivot(),
+				origScale: BlockManager.manager.scale.get(twin.block) ?? Vector3.one,
+			}));
+			this.twinPreviews = this.twins.map((twin) =>
+				SharedBuilding.preview(twin.block, blockList.blocks[BlockManager.manager.id.get(twin.block)]!.model),
+			);
+
 			this.editor = this.parent(
-				di.resolveForeignClass(BlockEditor, [
-					[...selected],
-					startMode,
-					plot.boundingBox,
-					tool.mode.editMode.get(),
-				]),
+				di.resolveForeignClass(BlockEditor, [[...selected], startMode, plot.boundingBox, tool.mode.editMode]),
 			);
 			this.editor.initializeGrids({
 				moveGrid: tool.mode.moveGrid,
@@ -177,6 +204,23 @@ namespace Controllers {
 
 			this.event.subscribe(this.editor.completed, () => this.destroy());
 			this.onDestroy(() => this.submit(true));
+
+			if (this.twins.isEmpty()) return;
+
+			// the twins follow the edit as it happens, as the edited blocks do; only a frame where the editor moved or
+			// resized its blocks repositions them
+			let revision = this.editor.getRevision();
+			this.event.subscribe(RunService.PreRender, () => {
+				if (revision === this.editor.getRevision()) return;
+				revision = this.editor.getRevision();
+
+				const updates = this.twinUpdates(this.editor.getUpdate());
+				SharedBuilding.movePreviews(
+					this.twinPreviews,
+					updates.map((twin) => twin.newPosition ?? twin.origPosition),
+					updates.map((twin, i) => twin.newScale ?? this.twins[i].origScale),
+				);
+			});
 		}
 
 		private submit(skipIfSame = true) {
@@ -203,20 +247,63 @@ namespace Controllers {
 				}
 			}
 
-			const response = this.clientBuilding.editOperation.execute({
-				plot: this.plot,
-				blocks: update,
-			});
+			const blocks = [...update, ...this.twinUpdates(update)];
+			const response = this.clientBuilding.editOperation.execute({ plot: this.plot, blocks });
 			if (!response.success) {
 				LogControl.instance.addLine(response.message, Colors.red);
 				this.cancel();
 			}
 
-			for (const block of update) {
+			for (const block of blocks) {
 				BlockCreation.runImmediateFrom(block.instance, this.blockList);
 			}
 
 			return response.success;
+		}
+
+		/** Moves each block's mirror twins to the same reflections of where the block went */
+		private twinUpdates(update: readonly ClientBuildingTypes.EditBlockInfo[]): ClientBuildingTypes.EditBlockInfo[] {
+			const mode = this.mirrorMode;
+			const center = this.plot.instance.BuildingArea.GetPivot();
+			const bySource = new Map(update.map((u) => [u.instance, u] as const));
+
+			const result: ClientBuildingTypes.EditBlockInfo[] = [];
+			for (const twin of this.twins) {
+				const source = bySource.get(twin.source);
+				if (!source) {
+					result.push({
+						instance: twin.block,
+						origPosition: twin.origPosition,
+						newPosition: twin.origPosition,
+					});
+					continue;
+				}
+
+				const reflection = BuildingManager.getMirroredBlockCombinations(
+					center,
+					{
+						id: BlockManager.manager.id.get(source.instance),
+						pos: source.newPosition ?? source.origPosition,
+						scale:
+							source.newScale ??
+							source.origScale ??
+							BlockManager.manager.scale.get(source.instance) ??
+							Vector3.one,
+					},
+					mode,
+					this.blockList,
+				)[twin.combination];
+
+				result.push({
+					instance: twin.block,
+					origPosition: twin.origPosition,
+					newPosition: reflection.pos,
+					origScale: source.newScale && twin.origScale,
+					newScale: source.newScale && reflection.scale,
+				});
+			}
+
+			return result;
 		}
 
 		deselected() {
@@ -225,6 +312,11 @@ namespace Controllers {
 		cancel() {
 			this.submitted = true;
 			this.editor.cancel();
+			SharedBuilding.movePreviews(
+				this.twinPreviews,
+				this.twins.map((twin) => twin.origPosition),
+				this.twins.map((twin) => twin.origScale),
+			);
 		}
 	}
 
@@ -239,7 +331,7 @@ namespace Controllers {
 			private readonly tool: EditTool,
 			private readonly plot: SharedPlot,
 			selected: readonly BlockModel[],
-			@inject blockList: BlockList,
+			@inject private readonly blockList: BlockList,
 			@inject keybinds: Keybinds,
 			@inject private readonly clientBuilding: ClientBuilding,
 			@inject di: DIContainer,
@@ -269,6 +361,17 @@ namespace Controllers {
 				return b;
 			});
 
+			const mirrorer = this.parent(di.resolveForeignClass(BlockMirrorer));
+			mirrorer.blocks.set(blocks.map((b, i) => ({ id: b.id, model: this.blocks[i], scale: b.scale })));
+			let lastPivot: CFrame | undefined;
+			this.event.subscribe(RunService.PreRender, () => {
+				const pivot = this.blocks[0]?.GetPivot();
+				if (pivot === lastPivot) return;
+
+				lastPivot = pivot;
+				mirrorer.updatePositions(plot.instance, tool.mirrorMode.get());
+			});
+
 			const commitAction = this.parent(
 				new Action(() => {
 					this.submit();
@@ -278,7 +381,7 @@ namespace Controllers {
 			commitAction.initKeybind(keybinds.fromDefinition(editKeybinds.paste));
 
 			this.editor = this.parent(
-				di.resolveForeignClass(BlockEditor, [this.blocks, "move", plot.boundingBox, tool.mode.editMode.get()]),
+				di.resolveForeignClass(BlockEditor, [this.blocks, "move", plot.boundingBox, tool.mode.editMode]),
 			);
 			this.editor.initializeGrids({
 				moveGrid: tool.mode.moveGrid,
@@ -316,24 +419,73 @@ namespace Controllers {
 
 			const updateMap = update.mapToMap((u) => $tuple(BlockManager.manager.uuid.get(u.instance), u));
 
+			const pasted = this.blocksRequests.map((b) => ({
+				...b,
+				location: updateMap.get(b.uuid)?.newPosition ?? b.location,
+				scale: updateMap.get(b.uuid)?.newScale ?? b.scale,
+			}));
 			const response = this.clientBuilding.placeOperation.execute({
 				plot: this.plot,
-				blocks: this.blocksRequests.map((b) => ({
-					...b,
-					location: updateMap.get(b.uuid)?.newPosition ?? b.location,
-					scale: updateMap.get(b.uuid)?.newScale ?? b.scale,
-				})),
+				blocks: [...pasted, ...this.mirrorCopies(pasted)],
 			});
 			if (!response.success) {
 				LogControl.instance.addLine(response.message, Colors.red);
 				this.cancel();
 			} else {
 				if (this.tool.isEnabled()) {
-					this.tool.selected.setRange(response.models);
+					const pastedUuids = new Set(pasted.map((b) => b.uuid));
+					this.tool.selected.setRange(
+						response.models.filter((m) => pastedUuids.has(BlockManager.manager.uuid.get(m))),
+					);
 				}
 			}
 
 			return response.success;
+		}
+
+		/**
+		 * The pasted blocks reflected across each combination of the enabled planes, each reflection with its own uuids
+		 * and wired among itself; a reflection landing on a block already being placed there is left out
+		 */
+		private mirrorCopies(pasted: readonly PlaceBlockRequestWithUuid[]): PlaceBlockRequestWithUuid[] {
+			const mode = this.tool.mirrorMode.get();
+			if (mode.x === undefined && mode.y === undefined && mode.z === undefined) return [];
+
+			const center = this.plot.instance.BuildingArea.GetPivot();
+			const key = (b: PlaceBlockRequest) => `${b.id} ${VectorUtils.roundVector3To(b.location.Position, 0.001)}`;
+			const taken = new Set(pasted.map(key));
+			const reflections = pasted.map((b) =>
+				BuildingManager.getMirroredBlockCombinations(
+					center,
+					{ id: b.id, pos: b.location, scale: b.scale ?? Vector3.one, customData: b.customData },
+					mode,
+					this.blockList,
+				),
+			);
+
+			const result: PlaceBlockRequestWithUuid[] = [];
+			const combinations = reflections[0]?.size() ?? 0;
+			for (let combination = 0; combination < combinations; combination++) {
+				const copies = pasted
+					.map((b, i) => {
+						const reflection = reflections[i][combination];
+						return {
+							...b,
+							id: reflection.id,
+							location: reflection.pos,
+							scale: reflection.scale,
+							customData: reflection.customData,
+						};
+					})
+					.filter((b) => !taken.has(key(b)));
+
+				for (const copy of reGenerateUuids(this.plot, copies)) {
+					taken.add(key(copy));
+					result.push(copy);
+				}
+			}
+
+			return result;
 		}
 
 		deselected() {
@@ -350,11 +502,11 @@ namespace Controllers {
 
 	@injectable
 	export class Paint extends Component {
-		private static readonly material = new ObservableValue<Enum.Material>(Enum.Material.Plastic);
+		private static readonly material = new ObservableValue<GameMaterialId>(GameMaterials.plastic);
 		private static readonly color = new ObservableValue<Color4>({ color: new Color3(1, 1, 1), alpha: 1 });
 		private readonly origData: ReadonlyMap<
 			BlockModel,
-			{ readonly material: Enum.Material; readonly color: Color4 }
+			{ readonly material: GameMaterialId; readonly color: Color4 }
 		>;
 		private canceled = false;
 
@@ -364,6 +516,7 @@ namespace Controllers {
 			blocks: readonly BlockModel[],
 			@inject mainScreen: MainScreenLayout,
 			@inject private readonly clientBuilding: ClientBuilding,
+			@inject keybinds: Keybinds,
 		) {
 			super();
 
@@ -380,16 +533,19 @@ namespace Controllers {
 				),
 			);
 
-			const confirmLayer = this.parentGui(mainScreen.bottom.push());
-			confirmLayer
-				.addButton("Confirm", undefined, "buttonPositive") //
-				.addButtonAction(() => this.destroy());
-			confirmLayer
-				.addButton("Cancel", undefined, "buttonNegative") //
-				.addButtonAction(() => {
+			const confirm = this.parent(new Action(() => this.destroy()));
+			const cancel = this.parent(
+				new Action(() => {
 					this.cancel();
 					this.destroy();
-				});
+				}),
+			);
+			confirm.initKeybind(keybinds.fromDefinition(editKeybinds.finish));
+			cancel.initKeybind(keybinds.fromDefinition(editKeybinds.cancel));
+
+			const confirmLayer = this.parentGui(mainScreen.bottom.push());
+			confirmLayer.addButton("Confirm", undefined, "buttonPositive").subscribeToAction(confirm);
+			confirmLayer.addButton("Cancel", undefined, "buttonNegative").subscribeToAction(cancel);
 
 			const layer = this.parentGui(mainScreen.bottom.push());
 			const materialColorEditor = layer.parent(MaterialColorEditControl.autoCreate(true));
@@ -454,21 +610,25 @@ namespace Controllers {
 			@inject mainScreen: MainScreenLayout,
 			@inject private readonly clientBuilding: ClientBuilding,
 			@inject theme: Theme,
+			@inject keybinds: Keybinds,
 		) {
 			super();
 
 			this.origData = blocks.mapToMap((b) => $tuple(b, BlockManager.manager.collidable.get(b) ?? true));
 
-			const confirmLayer = this.parentGui(mainScreen.bottom.push());
-			confirmLayer
-				.addButton("Confirm", undefined, "buttonPositive") //
-				.addButtonAction(() => this.destroy());
-			confirmLayer
-				.addButton("Cancel", undefined, "buttonNegative") //
-				.addButtonAction(() => {
+			const confirm = this.parent(new Action(() => this.destroy()));
+			const cancel = this.parent(
+				new Action(() => {
 					this.cancel();
 					this.destroy();
-				});
+				}),
+			);
+			confirm.initKeybind(keybinds.fromDefinition(editKeybinds.finish));
+			cancel.initKeybind(keybinds.fromDefinition(editKeybinds.cancel));
+
+			const confirmLayer = this.parentGui(mainScreen.bottom.push());
+			confirmLayer.addButton("Confirm", undefined, "buttonPositive").subscribeToAction(confirm);
+			confirmLayer.addButton("Cancel", undefined, "buttonNegative").subscribeToAction(cancel);
 
 			const collidable = new ObservableValue(true);
 
@@ -517,7 +677,7 @@ namespace Controllers {
 	}
 }
 
-export type EditToolMode = "Move" | "Paste" | "Scale" | "Rotate" | "Paint";
+export type EditToolMode = "Move" | "Drag" | "Paste" | "Scale" | "Rotate" | "Paint";
 export type EditToolButtons = EditToolMode | "Copy" | "Delete" | "MirrorX" | "MirrorY" | "MirrorZ";
 
 const editKeybinds = {
@@ -536,6 +696,10 @@ const editKeybinds = {
 	),
 	mirrorY: Keybinds.registerDefinition("edit_mirrorY", ["Edit tool", "Mirror Y"], [["K"]]),
 	mirrorZ: Keybinds.registerDefinition("edit_mirrorZ", ["Edit tool", "Mirror Z"], [["M"]]),
+	recollide: Keybinds.registerDefinition("edit_recollide", ["Edit tool", "Collision"], []),
+	selectAll: Keybinds.registerDefinition("edit_selectAll", ["Edit tool", "Select all"], []),
+	deselectAll: Keybinds.registerDefinition("edit_deselectAll", ["Edit tool", "Deselect all"], []),
+	select: Keybinds.registerDefinition("edit_select", ["Edit tool", "Equip"], []),
 } as const;
 
 @injectable
@@ -565,8 +729,21 @@ export class EditTool extends ToolBase {
 		);
 		this.controller.childSet.Connect((child) => selector.setEnabled(!child));
 		this.onDisable(() => this.selected.clear());
+		// undo and redo delete selected blocks without going through this tool
+		const removals = new EventHandler();
+		this.onDestroy(() => removals.unsubscribeAll());
+		this.event.subscribeObservable(
+			this.targetPlot,
+			(plot) => {
+				removals.unsubscribeAll();
+				removals.subscribe(plot.instance.WaitForChild("Blocks").ChildRemoved, (child) =>
+					this.selected.remove(child as BlockModel),
+				);
+			},
+			true,
+		);
 
-		const startEdit = (mode: "move" | "rotate" | "scale") => {
+		const startEdit = (mode: "move" | "drag" | "rotate" | "scale") => {
 			this.controller.set(
 				di.resolveForeignClass(Controllers.Edit, [this, this.targetPlot.get(), [...this.selected.get()], mode]),
 			);
@@ -574,6 +751,7 @@ export class EditTool extends ToolBase {
 
 		const actions = {
 			move: this.parent(new Action(() => startEdit("move"))),
+			drag: this.parent(new Action(() => startEdit("drag"))),
 			rotate: this.parent(new Action(() => startEdit("rotate"))),
 			scale: this.parent(new Action(() => startEdit("scale"))),
 
@@ -600,6 +778,7 @@ export class EditTool extends ToolBase {
 		this.controller.childSet.Connect((child) => noControler.set(!child));
 
 		actions.move.subCanExecuteFrom({ noControler, someBlocksSelected });
+		actions.drag.subCanExecuteFrom({ noControler, someBlocksSelected });
 		actions.rotate.subCanExecuteFrom({ noControler, someBlocksSelected });
 		actions.scale.subCanExecuteFrom({ noControler, someBlocksSelected });
 
@@ -614,11 +793,22 @@ export class EditTool extends ToolBase {
 		actions.mirrorZ.subCanExecuteFrom({ noControler, someBlocksSelected });
 
 		{
-			this.parentGui(mainScreen.right.push("SELECT ALL")) //
-				.addButtonAction(() => this.selected.setRange(this.targetPlot.get().getBlocks()));
+			const selectAll = this.parent(
+				new Action(() =>
+					this.selected.setRange(
+						this.targetPlot
+							.get()
+							.getBlocks()
+							.filter((block) => !isOutOfReach(block)),
+					),
+				),
+			);
+			const deselectAll = this.parent(new Action(() => this.selected.clear()));
+			selectAll.initKeybind(keybinds.fromDefinition(editKeybinds.selectAll));
+			deselectAll.initKeybind(keybinds.fromDefinition(editKeybinds.deselectAll));
 
-			this.parentGui(mainScreen.right.push("DESELECT ALL")) //
-				.addButtonAction(() => this.selected.clear());
+			this.parentGui(mainScreen.right.push("SELECT ALL")).subscribeToAction(selectAll);
+			this.parentGui(mainScreen.right.push("DESELECT ALL")).subscribeToAction(deselectAll);
 		}
 
 		{
@@ -640,6 +830,10 @@ export class EditTool extends ToolBase {
 				.addButton("move", "18369400240")
 				.initializeSimpleTransform("BackgroundColor3")
 				.subscribeToAction(actions.move);
+			layer
+				.addButton("drag", "18369400240")
+				.initializeSimpleTransform("BackgroundColor3")
+				.subscribeToAction(actions.drag);
 			layer
 				.addButton("rotate", "18369417777")
 				.initializeSimpleTransform("BackgroundColor3")
@@ -693,7 +887,9 @@ export class EditTool extends ToolBase {
 		const selected = [...this.selected.get()];
 		this.selected.setRange([]);
 
-		this.clientBuilding.deleteOperation.execute({ plot: this.targetPlot.get(), blocks: selected });
+		const plot = this.targetPlot.get();
+		const blocks = BuildingManager.withMirrorTwins(plot, selected, this.mirrorMode.get(), this.blockList);
+		this.clientBuilding.deleteOperation.execute({ plot, blocks });
 	}
 	mirrorSelectedBlocks(axis: "x" | "y" | "z") {
 		const selected = [...this.selected.get()];
@@ -701,7 +897,7 @@ export class EditTool extends ToolBase {
 
 		const center = BB.fromModels(
 			selected,
-			this.mode.editMode.get() === "local" ? undefined : CFrame.identity,
+			this.mode.editMode.get() === "local" ? undefined : this.targetPlot.get().plotDirection,
 		).center;
 		const mirrored = selected.map((s): PlaceBlockRequest => {
 			const mirrored = BuildingManager.getMirroredBlocks(
@@ -710,6 +906,7 @@ export class EditTool extends ToolBase {
 					id: BlockManager.manager.id.get(s),
 					pos: s.GetPivot(),
 					scale: BlockManager.manager.scale.get(s) ?? Vector3.one,
+					customData: BlockManager.manager.customData.get(s),
 				},
 				{
 					x: axis === "x" ? 0 : undefined,
@@ -725,20 +922,69 @@ export class EditTool extends ToolBase {
 				location: mirrored[0].pos,
 				id: mirrored[0].id,
 				scale: mirrored[0].scale,
+				customData: mirrored[0].customData,
 			};
 		});
 
-		this.actionController.startCombineStack("Mirroring blocks");
+		// The flipped blocks come back with the same uuids and configs, which keeps the wires into them. Wires out of
+		// them into the rest of the build live on the other blocks, which the delete un-wires, so they are redone.
+		const plot = this.targetPlot.get();
+		const selectedUuids = new Set(selected.map((b) => BlockManager.manager.uuid.get(b)));
+		const outgoing: {
+			readonly inputBlock: BlockUuid;
+			readonly inputConnection: BlockConnectionName;
+			readonly outputBlock: BlockUuid;
+			readonly outputConnection: BlockConnectionName;
+		}[] = [];
+		for (const [uuid, wires] of SharedBuilding.getBlocksConnectedByLogicToMulti(
+			plot.getBlockDatas(),
+			selectedUuids,
+		)) {
+			for (const [other, inputConnection, wire] of wires) {
+				if (selectedUuids.has(other.uuid)) continue;
+				outgoing.push({
+					inputBlock: other.uuid,
+					inputConnection,
+					outputBlock: uuid,
+					outputConnection: wire.connectionName,
+				});
+			}
+		}
 
-		this.clientBuilding.deleteOperation.execute({ plot: this.targetPlot.get(), blocks: selected });
-		task.wait();
-		this.clientBuilding.placeOperation.execute({ plot: this.targetPlot.get(), blocks: mirrored });
+		this.actionController.combine("Mirroring blocks", () => {
+			const deleted = this.clientBuilding.deleteOperation.execute({ plot, blocks: selected });
+			if (!deleted.success) return;
 
-		this.actionController.endCombineStack();
+			task.wait();
+			const placed = this.clientBuilding.placeOperation.execute({ plot, blocks: mirrored });
+			if (!placed.success) return;
+
+			for (const wire of outgoing) {
+				// either end can be gone by now: these requests yield, and an undo can run meanwhile
+				const inputBlock = plot.tryGetBlock(wire.inputBlock);
+				const outputBlock = plot.tryGetBlock(wire.outputBlock);
+				if (!inputBlock || !outputBlock) continue;
+
+				this.clientBuilding.logicConnectOperation.execute({
+					plot,
+					inputBlock,
+					inputConnection: wire.inputConnection,
+					outputBlock,
+					outputConnection: wire.outputConnection,
+				});
+			}
+		});
+	}
+
+	supportsMirror() {
+		return true;
 	}
 
 	getDisplayName(): string {
 		return "Editing";
+	}
+	getSelectKeybind(): KeybindDefinition {
+		return editKeybinds.select;
 	}
 
 	getImageID(): string {

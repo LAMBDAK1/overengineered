@@ -13,6 +13,11 @@ import { ConfigControlMulti } from "client/gui/configControls/ConfigControlMulti
 import { ConfigControlMultiKeys } from "client/gui/configControls/ConfigControlMultiKeys";
 import { ConfigControlNumber } from "client/gui/configControls/ConfigControlNumber";
 import { ConfigControlParticle } from "client/gui/configControls/ConfigControlParticle";
+import {
+	ConfigControlColorSequence,
+	ConfigControlNumberSequence,
+	ConfigControlPointList,
+} from "client/gui/configControls/ConfigControlSequence";
 import { ConfigControlSlider } from "client/gui/configControls/ConfigControlSlider";
 import { ConfigControlSound } from "client/gui/configControls/ConfigControlSound";
 import { ConfigControlString } from "client/gui/configControls/ConfigControlString";
@@ -25,8 +30,8 @@ import { KeyOrStringChooserControl } from "client/gui/controls/KeyChooserControl
 import { NumberTextBoxControlNullable } from "client/gui/controls/NumberTextBoxControl";
 import { SliderControlNullable } from "client/gui/controls/SliderControl";
 import { MultiKeyNumberControl } from "client/gui/MultiKeyNumberControl";
-import { IDEPopup } from "client/gui/popup/IDEPopup";
 import { MemoryEditorPopup } from "client/gui/popup/MemoryEditorPopup";
+import { createCodePopup } from "client/gui/popup/TouchIDEPopup";
 import { Control } from "engine/client/gui/Control";
 import { Interface } from "engine/client/gui/Interface";
 import { TextBoxControl } from "engine/client/gui/TextBoxControl";
@@ -43,6 +48,7 @@ import { Colors } from "shared/Colors";
 import type { ColorChooserDefinition } from "client/gui/ColorChooser";
 import type { ConfigControlMultiDefinition } from "client/gui/configControls/ConfigControlMulti";
 import type { ConfigControlTemplateList } from "client/gui/configControls/ConfigControlsList";
+import type { ConfigControlSoundExtras } from "client/gui/configControls/ConfigControlSound";
 import type { ByteEditorDefinitionParts } from "client/gui/controls/ByteEditorControl";
 import type { CheckBoxControlDefinition } from "client/gui/controls/CheckBoxControl";
 import type { DropdownListDefinition } from "client/gui/controls/DropdownList";
@@ -422,7 +428,7 @@ namespace Controls {
 
 					const control = this.parent(new Control(this.control)).addButtonAction(() => {
 						popupController.showPopup(
-							new IDEPopup(definition.lengthLimit, sameOrUndefined(config) ?? "", (v) =>
+							createCodePopup(definition.lengthLimit, sameOrUndefined(config) ?? "", (v) =>
 								this.submitted.Fire((config = map(config, (_) => v))),
 							),
 						);
@@ -908,6 +914,13 @@ namespace Controls {
 	>;
 	export type Args = {
 		travelTo(uuid: BlockUuid): void;
+		/** Another input of the same blocks, for a control whose editor also sets that input */
+		sibling(
+			key: string,
+		): { readonly definition: VisualBlockConfigDefinition; readonly configs: BlocksConfigPart } | undefined;
+		submitSibling(key: string, configs: BlocksConfigPart): void;
+		/** Rebuilds the rows, so they show what a control wrote to another input */
+		refresh(): void;
 	};
 
 	export const controls = {
@@ -1196,6 +1209,8 @@ namespace ControllableControls {
 class ConfigAutoValueWrapper extends Control<ConfigValueWrapperDefinition> {
 	private readonly _submitted = new ArgsSignal<[config: BlocksConfigPart]>();
 	readonly submitted = this._submitted.asReadonly();
+	/** Shows values changed from elsewhere, without submitting them */
+	readonly setConfigs: (configs: BlocksConfigPart) => void;
 
 	constructor(
 		gui: ConfigValueWrapperDefinition,
@@ -1388,6 +1403,18 @@ class ConfigAutoValueWrapper extends Control<ConfigValueWrapperDefinition> {
 						const def = definition.types[stype];
 						if (!def) return;
 
+						// the stored value is declared a number, but a `sequence` input may hold a NumberSequence
+						if (def.sequence) {
+							return new ConfigControlNumberSequence(
+								clone(templates.NumberSequence),
+								blockdef.displayName,
+								def.sequence,
+								def.config,
+								def.clamp?.min,
+								def.clamp?.max,
+							).setValues(values as never) as never;
+						}
+
 						if (def.clamp?.showAsSlider) {
 							return new ConfigControlSlider(clone(templates.Slider), blockdef.displayName, {
 								min: def.clamp.min,
@@ -1404,8 +1431,9 @@ class ConfigAutoValueWrapper extends Control<ConfigValueWrapperDefinition> {
 							def.clamp?.step,
 						).setValues(values);
 					},
-					string: (values, blockdef) => {
-						return new ConfigControlString(clone(templates.String), blockdef.displayName) //
+					string: (values, blockdef, stype) => {
+						const unlimited = definition.types[stype]?.unlimited;
+						return new ConfigControlString(clone(templates.String), blockdef.displayName, unlimited) //
 							.setValues(values);
 					},
 					expression: (values, blockdef) => {
@@ -1416,7 +1444,17 @@ class ConfigAutoValueWrapper extends Control<ConfigValueWrapperDefinition> {
 						return new ConfigControlCheckbox(clone(templates.Checkbox), blockdef.displayName) //
 							.setValues(values);
 					},
-					color: (values, blockdef) => {
+					color: (values, blockdef, stype) => {
+						const def = definition.types[stype];
+						if (def?.sequence) {
+							return new ConfigControlColorSequence(
+								clone(templates.ColorSequence),
+								blockdef.displayName,
+								def.sequence,
+								def.config,
+							).setValues(values as never) as never;
+						}
+
 						return new ConfigControlColor3(clone(templates.Color), blockdef.displayName, Colors.white) //
 							.setValues(values);
 					},
@@ -1424,7 +1462,17 @@ class ConfigAutoValueWrapper extends Control<ConfigValueWrapperDefinition> {
 						return new ConfigControlKeyOrString(clone(templates.Key), blockdef.displayName) //
 							.setValues(values);
 					},
-					vector3: (values, blockdef) => {
+					vector3: (values, blockdef, stype) => {
+						const def = definition.types[stype];
+						// a `list` input's stored value is the whole list, though the type declares one Vector3
+						if (def?.list) {
+							return new ConfigControlPointList(
+								clone(templates.PointList),
+								blockdef.displayName,
+								def.config as unknown as readonly Vector3[],
+							).setValues(values as never) as never;
+						}
+
 						return new ConfigControlVector3(clone(templates.Vector3), blockdef.displayName) //
 							.setValues(values);
 					},
@@ -1468,8 +1516,49 @@ class ConfigAutoValueWrapper extends Control<ConfigValueWrapperDefinition> {
 						const def = definition.types[stype];
 						if (!def) return;
 
-						return new ConfigControlSound(clone(templates.Sound), blockdef.displayName) //
-							.setValues(values);
+						return new ConfigControlSound(
+							clone(templates.Sound),
+							blockdef.displayName,
+							def.config,
+							(): ConfigControlSoundExtras => {
+								let siblingChanged = false;
+								const sibling = <K extends "number" | "bool">(key: string, valueType: K) => {
+									const found = args.sibling(key);
+									const sdef = found?.definition.types[valueType];
+									if (!found || !sdef) return;
+									if (asMap(found.configs).any((_, c) => c.type !== valueType)) return;
+
+									const parts = found.configs as OfBlocks<TypedConfigPart<K>>;
+									return {
+										def: sdef,
+										value: sameOrUndefinedBy(parts, (c) => c.config),
+										set: (value: Primitives[K]["config"]) => {
+											siblingChanged = true;
+											args.submitSibling(
+												key,
+												map(parts, (c) => ({ ...c, config: value })),
+											);
+										},
+									};
+								};
+
+								const volume = sibling("volume", "number");
+								const loop = sibling("loop", "bool");
+								return {
+									volume: volume && {
+										value: volume.value,
+										set: volume.set,
+										default: volume.def.config,
+										min: volume.def.clamp?.min ?? 0,
+										max: volume.def.clamp?.max ?? 10,
+									},
+									loop: loop && { value: loop.value, set: loop.set, default: loop.def.config },
+									closed: () => {
+										if (siblingChanged) args.refresh();
+									},
+								};
+							},
+						).setValues(values);
 					},
 					particle: (values, blockdef, stype) => {
 						const def = definition.types[stype];
@@ -1637,6 +1726,11 @@ class ConfigAutoValueWrapper extends Control<ConfigValueWrapperDefinition> {
 
 		this.event.subscribeObservable(selectedType, reload);
 		this.onEnable(reload);
+
+		this.setConfigs = (newConfigs) => {
+			configs = newConfigs;
+			reload();
+		};
 	}
 }
 
@@ -1653,10 +1747,13 @@ export class MultiBlockConfigControl extends Control implements Controls.Args {
 	readonly submitted = this._submitted.asReadonly();
 
 	private readonly children;
+	private readonly wrappers = new Map<string, ConfigAutoValueWrapper>();
+	private configs: BlocksConfig;
+	private readonly recreate: () => void;
 
 	constructor(
 		gui: GuiObject,
-		definitions: VisualBlockConfigDefinitions,
+		private readonly definitions: VisualBlockConfigDefinitions,
 		configs: BlocksConfig,
 		order: readonly string[] | undefined,
 		wireTypes: WireTypes,
@@ -1664,6 +1761,7 @@ export class MultiBlockConfigControl extends Control implements Controls.Args {
 	) {
 		super(gui);
 
+		this.configs = configs;
 		this.children = this.parent(new ComponentChildren().withParentInstance(gui));
 
 		if (order) {
@@ -1684,9 +1782,9 @@ export class MultiBlockConfigControl extends Control implements Controls.Args {
 
 			for (const k of order ?? asMap(definitions).keys()) {
 				const definition = definitions[k];
-				if (definition.configHidden && !asMap(configs).any((uuid, c) => c[k].type === "wire")) continue;
+				if (definition.configHidden && !asMap(this.configs).any((uuid, c) => c[k].type === "wire")) continue;
 
-				const lconfigs = map(configs, (c) => c[k]);
+				const lconfigs = map(this.configs, (c) => c[k]);
 				const wrapper = this.children.add(
 					di.resolveForeignClass(ConfigAutoValueWrapper, [
 						template.Clone(),
@@ -1698,6 +1796,8 @@ export class MultiBlockConfigControl extends Control implements Controls.Args {
 					]),
 				);
 
+				this.wrappers.set(k, wrapper);
+
 				if (definition.group) {
 					grouped.set(wrapper, definition.group);
 					grouped2.getOrSet(definition.group, () => []).push({ wrapper, key: k });
@@ -1705,9 +1805,10 @@ export class MultiBlockConfigControl extends Control implements Controls.Args {
 
 				wrapper.submitted.Connect((v) => {
 					let needsClearing = false;
+					const previous = this.configs;
 
 					try {
-						configs = map(configs, (c, uuid) => ({ ...c, [k]: v[uuid] }));
+						this.configs = map(this.configs, (c, uuid) => ({ ...c, [k]: v[uuid] }));
 
 						if (!definition.group) return;
 						const setType = firstValue(v)!.type;
@@ -1716,12 +1817,14 @@ export class MultiBlockConfigControl extends Control implements Controls.Args {
 						const grouped = grouped2.get(definition.group) ?? [];
 						if (grouped.size() === 1) return;
 
-						configs = map(configs, (c) => {
+						this.configs = map(this.configs, (c, uuid) => {
 							const ret = { ...c };
+							// a value edit submits too, and must not fill an input that was set back to unset
+							const typePicked = previous[uuid][k].type !== setType;
 
 							for (const { key } of grouped) {
 								const t = c[key];
-								if (t.type === "unset") continue;
+								if (t.type === "unset" && !typePicked) continue;
 								if (t.type === "wire") continue;
 								if (t.type === setType) continue;
 
@@ -1734,20 +1837,43 @@ export class MultiBlockConfigControl extends Control implements Controls.Args {
 							return ret;
 						});
 					} finally {
-						this._submitted.Fire(configs);
+						this._submitted.Fire(this.configs);
 					}
 
-					if (needsClearing) {
-						this.children.clear();
-						create();
-					}
+					if (needsClearing) this.refresh();
 				});
 			}
 		};
+		this.recreate = create;
 		create();
 	}
 
 	travelTo(uuid: BlockUuid): void {
 		this._travelledTo.Fire(uuid);
+	}
+
+	sibling(key: string) {
+		const definition = this.definitions[key];
+		if (!definition) return;
+
+		return { definition, configs: map(this.configs, (c) => c[key]) };
+	}
+	submitSibling(key: string, configs: BlocksConfigPart): void {
+		this.configs = map(this.configs, (c, uuid) => ({ ...c, [key]: configs[uuid] }));
+		this._submitted.Fire(this.configs);
+	}
+	/** Takes in values the blocks were given from elsewhere, so the next submit does not send the old ones */
+	replaceConfigs(key: string, configs: BlocksConfigPart): void {
+		if (this.isDestroying()) return;
+		if (!asMap(this.configs).any((uuid) => uuid in configs)) return;
+
+		this.configs = map(this.configs, (c, uuid) => (uuid in configs ? { ...c, [key]: configs[uuid] } : c));
+		this.wrappers.get(key)?.setConfigs(map(this.configs, (c) => c[key]));
+	}
+	refresh(): void {
+		if (this.isDestroying()) return;
+
+		this.children.clear();
+		this.recreate();
 	}
 }

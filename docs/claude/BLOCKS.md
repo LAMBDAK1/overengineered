@@ -35,6 +35,129 @@ export const MyBlock = {
 } as const satisfies BlockBuilder;
 ```
 
+## Creating a block from a new asset, over MCP
+
+The worked example is the Corner Gearbox (`gearboxcorner`, `grouped/Gearboxes.ts`). The MCP commands are in
+[STUDIO_MCP.md](STUDIO_MCP.md).
+
+**Every block, new or changed:**
+
+- Its weld regions must be defined, as instances (a `WeldRegions` folder, **Weld regions** below) or in code
+  (`weldRegionsSource`). A block with neither does not work. Give a new block a folder rather than leaving it to the
+  automatic ones.
+- A physical or world-interacting block is checked visually: screenshot it (`screen_capture`) and look at it before
+  reporting the work as done. Only pure logic blocks skip the visual check.
+
+**Every new block:**
+
+- A special sensor or a "hero block" (one a player builds a machine around) needs its own custom model. When the user
+  has not provided one, give it a placeholder model made of a plain Block, and say that it is a placeholder.
+
+**Where the model comes from.** `BlockCreation` walks `Placeable` in the asset tree. A model's lowercased name is its
+block id, and its folder path is its build-menu category (`Mechanics/Gearboxes/GearboxCorner.rbxmx` →
+`gearboxcorner` in Mechanics › Gearboxes). A new folder is a new category with no other registration.
+
+**Editing it.** The asset sits in the edit place at `Workspace.Assets.Placeable.<path>`. Change it with
+`studio-mcp.js luau edit <script>` while no playtest runs, then save with
+`.claude/skills/run-overengineered/studio-save.ps1`; the watcher's `lune run savechanges` writes the `.rbxmx`. The
+script sometimes prints `could not take the focus` and saves nothing, so retry until it prints `saved:`, and confirm
+the change in the file. Tags are stored base64-encoded in the file, so a text search does not find them.
+
+**What `BlockAssertions` and `npm run checkassets` require:**
+
+- A `ColBox` Part as `PrimaryPart`: unrotated, 2×2×2 per grid cell, Anchored, Massless, CanCollide, Transparency 1,
+  CollisionGroup `ColBoxExclusive`, welded by a `WeldConstraint` to the block's fixed part.
+- Every part anchored in the file (ride mode unanchors them), `EnableFluidForces` off, colliding parts in
+  CollisionGroup `Blocks`, unions with `UsePartColor`, no Ball or Cylinder `Part` shapes (`UNSCALABLE` exempts one).
+- Complete welds inside the model, and no repeated part names on one level.
+
+**What scaling requires**, which no check enforces (`SharedBuilding.scale`):
+
+- Unique names among *all* siblings, attachments and constraints included. The scaler matches each copy to the
+  original by name, so a repeated name scales the first instance twice and the second not at all.
+- Unrotated parts, or parts turned in steps of 90°. Sizes and attachment positions are stretched along the part's own
+  axes, which only map onto the block's axes for those. An attachment's orientation is never changed.
+
+**Moving parts.** Join them with constraints between attachments (a hinge per rotating part, as in BearingShaft), and
+add a `NoCollisionConstraint` between parts of the block that touch, or they rub against each other once unanchored.
+Logic that adjusts the rig when a ride starts (BearingShaft banks its hinge's starting angle; the gearbox evens out its
+joints under uneven scale) goes in the block's logic constructor, since the model is rebuilt on every ride.
+
+**Weld regions.** A `WeldRegions` folder of Parts, which `BlockWeldInitializer` moves out of the model. Where a region
+overlaps a neighbouring block's region, `PlotWelder` welds that neighbour to the part named by the region's `target`
+attribute (without one, the first non-ColBox part). Use patches, not whole faces:
+
+- A moving face gets a patch the size of the moving part (Driveshaft and BearingShaft: 0.6×0.5, 0.1 thick, centred on
+  the face). A neighbour that overlaps regions targeting two parts that move against each other is welded to both and
+  locks the joint.
+- A fixed face gets a patch inset from the edges (1.5×1.5, 0.1 thick), so it cannot meet a region on the next face
+  along their shared edge.
+- A block with no folder gets automatic regions from `weldRegionsSource`.
+- A block whose shape comes from its settings works its regions out from the placed block with `weldRegionsOf` on
+  its definition (the Shape Block's plates over a loft's two ends); `PlotWelder` builds them again when its settings
+  change, and returning nothing falls back to the asset's.
+
+**Scaling weld regions** (`PlotWelder.scaleWeldColliders`). For automatic regions (`BlockWeldInitializer` marks their
+model `automatic`) and the basic shapes (Block, Half Block, and `Blocks/` Balls, Beams, Cones, Cylinders, Trusses,
+Wedges), scaling up keeps each region's edges at their distance from the nearest face of the ColBox
+(`keptBorderEdge`): a face plate keeps its thickness, an inset patch its border, a slab its overhang, and only the face
+grows. It works per region axis that points along a block axis, so a plate tilted within its face (a wedge's slope)
+keeps its thickness; a slanted axis grows only by the smallest stretch among the block axes it crosses, because a
+rectangle cannot follow a face skewed by uneven scale and any more reaches outside the block. Below scale 1 everything
+shrinks with the block. Every other hand-made region scales proportionally: such a patch is often sized to one part
+(a wheel's hub) and, grown to the face, would weld whatever touches the rest of it. A block can keep borders along one
+model axis only, with `weldBorderAxis` on its definition: the shafts set `"Z"`, so their end caps keep their thickness
+and 0.06-stud overhang along the length while still scaling across it (proportionally, a cap 20× long overhung 1.2
+studs and welded shafts 2 studs apart).
+
+Saves from before v40 keep their welds: the upgrader marks every block whose scale is not 1,1,1 with
+`customData.legacyWeldRegions`, and `PlotWelder` scales a marked block's regions proportionally, as before. Measured on
+119 real slots (45,551 blocks, 114,257 welds): without the marker the new regions add 755 welds and drop 675; with it,
+none. v45 marks scaled shafts the same way, for `weldBorderAxis`.
+
+A region change that would alter welds in existing saves keeps the old regions too. v47 lengthened the hub regions
+of six wheels to their axle faces; each asset keeps its previous regions in a `WeldRegionsV46` folder
+(`Block.weldRegionsV46`), the upgrader marks those wheels in older saves with `customData.weldRegionsV46`, and
+`PlotWelder` welds a marked block with the old regions.
+
+**Tags** (`TagUtils.allTags`), set per part with `CollectionService`, never on the model:
+
+| Tag | Effect |
+|---|---|
+| `STATIC_MATERIAL` | Painting leaves the part's material. For accent materials that survive a repaint: the servo's and motor's Metal connectors carry it, without `STATIC_COLOR` |
+| `STATIC_COLOR` | Painting leaves the part's colour |
+| `TRANSPARENT` | Material and transparency changes skip the part, except that a paint Alpha below 1 scales the part's own opacity, and the build ghost keeps its transparency. Added automatically to every part with Transparency 1 |
+| `NONCOLLIDABLE` | The block collision toggle (`recollide`) leaves the part. Added automatically to every part with CanCollide off |
+| `ANCHORED` | The part stays anchored when ride mode unanchors the block |
+| `BUILDONLY` | The server destroys the part when a ride starts, for every player (`ServerPartUtils.destroyBuildOnly`); the plot rebuild on ride end brings it back. For build-time markers such as the Flat seat's and Control Surface's direction arrows. Weld nothing structural to such a part |
+| `ImpactStrong` | Doubles block health in `ServerBlockDamageController`, read from the block's primary part |
+| `ImpactProof` | The part never takes impact damage |
+| `OBSTACLEPROOF` | Kill planes (`KillPlane.ts`) ignore the part, so touching one does not break its joints |
+| `LAVAPROOF` | Lava does not set the part alight; it still breaks off like on any kill plane |
+| `UNSCALABLE` | Exempts a Ball or Cylinder part from the scaling assertion |
+| `RADARVIEW` | Marks a radar's detection volume: radar sections skip it, and the radar warning receiver counts the ones touching it |
+| `Mirror_Reflective` | Lasers reflect off the part (Glass also does) |
+
+`fireproof` is defined but nothing reads it; 9 asset parts carry a capitalised `Fireproof`, which no TypeScript reads
+either.
+
+**Definition.** A block without logic is an entry in a grouped file (the key is the id; see [Block IDs](#block-ids-and-save-data)).
+A family of related blocks gets its own grouped file, a `BlockBuildersWithoutIdAndDefaults` list exported through
+`BlockCreation.arrayFromObject` (`TurnTables.ts`, `Gearboxes.ts`) and spread into `SandboxBlocks.ts`. A block with an
+`InstanceBlockLogic` model type needs `npm run genvalidators` so its model validator exists.
+
+**Testing in a ride**, from the client (`studio-mcp.js luau client`) in an agent playtest:
+
+- Place with `building_place:InvokeServer({ plot, blocks = {{ id, location, color = { color, alpha }, material,
+  scale?, collidable? }} })` and ride with `studio-mcp.js client ride`. `collidable = false` lets demo parts swing
+  through each other.
+- The owner's client simulates the machine, so it can drive a constraint directly (set a hinge to Motor) and read
+  `CurrentAngle`. `part:GetConnectedParts(false)` lists what a neighbour was welded to.
+- An Anchor block (`anchorblock`) on a fixed face holds a test rig in the air.
+- To film, pin the camera with `RunService:BindToRenderStep(name, Enum.RenderPriority.Last.Value + 10, …)`; the game's
+  camera overrides a one-off `CurrentCamera.CFrame` every frame. Record with the MCP `video_capture` tool.
+- Riding saves the plot into the "Last run" slot. Delete the test blocks with `building_delete` afterwards.
+
 ## Block logic class
 
 Blocks that access named model children (e.g. `VehicleSeat`, `GreenLED`) must use `InstanceBlockLogic<typeof definition, TModel>` where `TModel extends BlockModel` declares those children as typed fields. Do **not** use `BlockLogic` with `block.instance?.FindFirstChild(...)` — the optional chain hides a guaranteed crash when `instance` is undefined, and the cast to a concrete type discards the type safety.
@@ -57,7 +180,7 @@ and it is why `this.instance` is typed as your model while the constructor's `ar
 All block logic extends `BlockLogic<typeof definition>`. The entire logic is wired in the constructor — there are no lifecycle methods to override. The constructor uses protected methods to subscribe to inputs:
 
 - `onkRecalcInputs(keys, func, elseFunc?)` — fires when another block requests this block's output, but only when all listed inputs have valid values and at least one changed.
-- `initializeInputCache(key)` — returns an auto-updating `{ get, tryGet, getType, tryGetType }` for one input (fed by `onk`, i.e. every-tick-on-change). Read it inside an `onTicc`. **This is the preferred way for a side-effect block that must act every tick from its inputs** (e.g. a weapon firing while held): no `ctx`, no manual `this.input[key].get(ctx)` + sentinel handling. Use only in blocks **without** any `*Recalc*` subscription — it rides on `onk`, which can run before recalc. **For a `connectorHidden` (config-only) input, read it once with `onkFirstInputs([key], ({ key: value }) => (state = value))` into a closure `let`, not an input cache.** Such a value is set in build mode and is constant for the whole ride (the logic is re-instantiated on each ride enter), so a per-tick cache read is wasted work. Plain `onk` would deliver the first value too (first availability counts as a change against the empty input cache — both methods share the same read path in `executeFuncWithValues` and differ only in `skipIfUnchanged` and disconnection), but it keeps re-evaluating every tick for the rest of the ride — wasted work for a value that never changes again. `onkFirstInputs` fires once when the value first arrives and disconnects. Every config-read block in the repo (`FunctionBlock`, `LuaCircuitBlock`, `SuspensionBlock`, `KeySensorBlock`, …) uses it; store the value and read the closure variable each tick.
+- `initializeInputCache(key)` — returns an auto-updating `{ get, tryGet, getType, tryGetType }` for one input (fed by `onk`, i.e. every-tick-on-change). Read it inside an `onTicc`. **This is the preferred way for a side-effect block that must act every tick from its inputs** (e.g. a weapon firing while held): no `ctx`, no manual `this.input[key].get(ctx)` + sentinel handling. Use only in blocks **without** any `*Recalc*` subscription — it rides on `onk`, which can run before recalc. **For a `connectorHidden` (config-only) input, read it once with `onkFirstInputs([key], ({ key: value }) => (state = value))` into a closure `let`, not an input cache.** Such a value is set in build mode and is constant for the whole ride (the logic is re-instantiated on each ride enter), so a per-tick cache read is wasted work. Plain `onk` would deliver the first value too (first availability counts as a change against the empty input cache — both methods share the same read path in `executeFuncWithValues` and differ only in `skipIfUnchanged` and disconnection), but it stays subscribed for the rest of the ride. Since 2026-12-07 a subscription whose inputs are all unwired is skipped after its first read, which still writes one cache mark per key every tick, and reads in full again whenever one of the block's input caches is cleared — wasted work for a value that never changes again. `onkFirstInputs` fires once when the value first arrives and disconnects. Every config-read block in the repo (`FunctionBlock`, `LuaCircuitBlock`, `SuspensionBlock`, `KeySensorBlock`, …) uses it; store the value and read the closure variable each tick.
 - `initializeRecalcInputCache(key)` — same shape, but fed by `onkRecalcInputs` (recalc-only). Use with `onkRecalcInputs([], ...)` when you need inputs independently of each other (e.g. AND-gate that can short-circuit on `false` without both inputs being ready). Only for blocks **with** outputs — recalc never fires for an output-less block.
 - `onTicc` / `on` / `onk` — fire every tick (not on-demand); avoid for pure logic blocks.
 
@@ -153,7 +276,7 @@ These are returned by input storage when no value is set, and propagated through
 
 ## CalculatableBlockLogic
 
-For pure computation blocks (no side effects, output is a pure function of inputs), extend `CalculatableBlockLogic` instead. It automatically calls `disableAndBurn()` and propagates GARBAGE downstream when any input goes to GARBAGE. Override `calculate()` instead of wiring up handlers.
+For pure computation blocks (no side effects, output is a pure function of inputs), extend `CalculatableBlockLogic` instead. It automatically calls `disableAndBurn()` and propagates GARBAGE downstream when any input goes to GARBAGE. Override `calculate()` instead of wiring up handlers. It skips the tick/recalc signals: a read of its output reads its inputs once per tick and calls `calculate()` only when an input differs from the ones its stored outputs came from, so `calculate()` must not depend on anything but its inputs (it may still burn the block on bad input, and a mux sends its lamp update when the index changes). A read does not run its tick handlers first (only the runner's pass does), so it must not use `onTicc`/`on`/`initializeInputCache`. `missingInputs` picks what an input without a value does: `propagate` (default, as above), `partial` (`calculate` gets undefined; the AND-family gates and the muxes) or `hold` (outputs keep their values; Normalized to Absolute). A block that sets outputs itself returns an empty object. `calcInvariant` in `AgentClientCommands` checks that every evaluated block holds `calculate(its inputs)`.
 
 ## elseFunc convention
 
@@ -192,6 +315,31 @@ For output types, use a plain string array — `types: ["bool"]`, `types: ["vect
 Block logic is effectively client-only at runtime, and only runs on the **owning player's client** — not on spectating clients. The server instantiates block logic solely for initialization and test plane purposes — no block in the codebase does meaningful work server-side (confirmed: zero `RunService.IsServer()` calls exist in any block file). Treat the owning client as the only real execution environment when writing block logic.
 
 Any handler that calls a client-only API — `C2SRemoteEvent.send()`, `Players.LocalPlayer`, machine state, etc. — must be registered **after** `if (!RunService.IsClient()) return`, or guard internally with the same check. Calling a client-only API on the server throws at runtime.
+
+## Sounds in a block model
+
+A Sound in a block model needs no code to load: a placed block is a clone the server made, so it arrives on every
+client with its `SoundId`. The client's own copy of the template is deferred (empty `SoundId`, the id in an
+attribute) until a block of that kind first appears, so a clone the client makes itself is silent: build-tool
+previews and tutorial targets stay that way, and `Ponder.placeBlock` calls `Sound.load` on each Sound of its clone.
+Anything else that clones a template on the client and plays its sound must do the same. Never read `TimeLength`
+before `IsLoaded`. The rules and the measurements behind them: "Sounds" in [PERFORMANCE.md](PERFORMANCE.md).
+
+## Positions read on the tick come from the block itself
+
+Measured in Studio on 2026-12-08 with the Proximity Scanner on a build moving at 100 to 2000 studs/s; the Creator
+Docs say neither.
+
+- **A loose part made to follow a block is not where the block is.** The scanner's detection sphere is unwelded and
+  moved onto its block before every physics step. By the logic tick it sat up to 1.25 studs off the block at 100
+  studs/s, 6 at 500 and 16 at 1000, ahead or behind, and on other passes not off at all. A check against it
+  connected receivers that were out of range for single ticks.
+- **A spatial query can miss a fast part.** With the sphere moved back onto the block right before the call,
+  `GetPartsInPart` and `GetPartBoundsInRadius` both missed a part 1 stud away on the same rigid build about once in
+  300 ticks at 500 studs/s. The same test computed from the part's `CFrame` and `Size` never missed.
+
+For a per-tick overlap between blocks, read `PrimaryPart.Position` and the parts' `CFrame`, and do the maths:
+`sphereReachesPart` in `ProximityBlocks.ts` is the worked example. Neither fault shows at rest.
 
 ## `static readonly` scope in blocks
 

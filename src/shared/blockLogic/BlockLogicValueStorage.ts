@@ -7,6 +7,7 @@ import type {
 	BlockLogicTickContext,
 } from "shared/blockLogic/BlockLogic";
 import type { BlockLogicTypes } from "shared/blockLogic/BlockLogicTypes";
+import type { ConfigSequences } from "shared/blockLogic/ConfigSequences";
 
 export type BlockLogicValueResults = (typeof BlockLogicValueResults)[keyof typeof BlockLogicValueResults];
 export const BlockLogicValueResults = {
@@ -46,10 +47,20 @@ const Filters: { readonly [k in PrimitiveKeys]?: Filter<k> } = {
 		filter: (value, definition) => {
 			if (definition.clamp) {
 				const clamp = definition.clamp;
+				const raw = value as ConfigSequences.NumberValue;
+				if (typeIs(raw, "NumberSequence")) {
+					return new NumberSequence(
+						raw.Keypoints.map(
+							(k) => new NumberSequenceKeypoint(k.Time, math.clamp(k.Value, clamp.min, clamp.max)),
+						),
+					) as unknown as number;
+				}
+
 				value = math.clamp(value, clamp.min, clamp.max);
 			}
 
-			return value;
+			// -0 (0 times a negative, a negated 0) equals 0 but is written "-0"
+			return value === 0 ? 0 : value;
 		},
 	},
 };
@@ -183,7 +194,10 @@ export class LogicValueStorageContainer<TType extends PrimitiveKeys>
 	}
 }
 
-/** Storage for a value of a block logic that gets its value from another block output. Automatically filters the value based on the type. */
+/**
+ * Storage for a value of a block logic that gets its value from another block output. Automatically filters the value based on the type.
+ * A value of a type the input does not accept, which a Lua Circuit can output, reads as garbage and calls `onWrongType` once.
+ */
 export class BlockBackedInputLogicValueStorage<
 	TType extends PrimitiveKeys,
 > implements ReadonlyLogicValueStorage<TType> {
@@ -191,7 +205,10 @@ export class BlockBackedInputLogicValueStorage<
 		private readonly inputDefinitions: BlockLogicFullInputDef,
 		readonly outputBlock: BlockLogic<BlockLogicBothDefinitions>,
 		private readonly key: string,
+		private readonly onWrongType?: () => void,
 	) {}
+
+	private wrongType = false;
 
 	private readsStartOfTick = false;
 	readStartOfTick(): void {
@@ -210,7 +227,15 @@ export class BlockBackedInputLogicValueStorage<
 		if (isCustomBlockLogicValueResult(result)) {
 			return result;
 		}
+		if (this.wrongType) return BlockLogicValueResults.garbage;
 		if (result === this.lastSource) return this.lastFiltered!;
+
+		const types = this.inputDefinitions.types as DefinitionTypes<PrimitiveKeys>;
+		if (!(1 in types ? (types as readonly PrimitiveKeys[]).includes(result.type) : result.type in types)) {
+			this.wrongType = true;
+			this.onWrongType?.();
+			return BlockLogicValueResults.garbage;
+		}
 
 		const filtered = {
 			type: result.type,
@@ -232,16 +257,41 @@ export const UnsetBlockLogicValueStorage: ReadonlyLogicValueStorage<PrimitiveKey
 
 //
 
+type ConfigStorageOwner = { inputWritten(storage: unknown): void };
 const NewPrimitiveLogicValueStorage = <TType extends PrimitiveKeys>(valueType: TType) => {
 	return class extends LogicValueStorageContainer<TType> {
+		/**
+		 * Told the first time this is written to after it was made. A key control does that (`ClientMachine`),
+		 * and until then the value is the configured constant.
+		 */
+		owner?: ConfigStorageOwner;
+
 		constructor(config: Primitives[TType]["config"], definition: OmitOverUnion<Primitives[TType], "default">) {
 			super({ [valueType]: definition } as unknown as BlockLogicNoConfigDefinitionTypes<TType>);
 			this.set(valueType, config);
 		}
+
+		override set<TType2 extends TType>(valueType: TType2, value: Primitives[TType2]["default"]): void {
+			super.set(valueType, value);
+			this.written();
+		}
+		override unset(): void {
+			super.unset();
+			this.written();
+		}
+		private written() {
+			const owner = this.owner;
+			if (!owner) return;
+
+			this.owner = undefined;
+			owner.inputWritten(this);
+		}
 	};
 };
 
-type ConfigBackedLogicValueStorage<TType extends PrimitiveKeys> = ReadonlyLogicValueStorage<TType>;
+type ConfigBackedLogicValueStorage<TType extends PrimitiveKeys> = ReadonlyLogicValueStorage<TType> & {
+	owner?: ConfigStorageOwner;
+};
 type ConfigBackedLogicValueStorageCtor<TType extends PrimitiveKeys> = new (
 	config: Primitives[TType]["config"],
 	definition: OmitOverUnion<Primitives[TType], "default">,

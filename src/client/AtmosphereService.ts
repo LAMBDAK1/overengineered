@@ -1,8 +1,12 @@
 import { Lighting, Players, RunService, Workspace } from "@rbxts/services";
 import { AtmosphereConfig as Config } from "client/3DAtmosphereConfig";
+import { Keybinds } from "engine/client/Keybinds";
 import { HostedService } from "engine/shared/di/HostedService";
+import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { Color3s } from "engine/shared/fixes/Color3.propmacro";
 import { Colors } from "shared/Colors";
+import { GameEnvironment } from "shared/data/GameEnvironment";
+import { PerspectiveService } from "shared/PerspectiveService";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
 
 const profiling = RunService.IsStudio();
@@ -109,6 +113,14 @@ type AtmosphereModel = Folder & {
 const NSEQ_HIDDEN = new NumberSequence(1);
 const EXTENT_POS = new Vector3(5, 0, 0);
 const EXTENT_NEG = new Vector3(-5, 0, 0);
+export const snowFogColor = Color3.fromRGB(225, 230, 238);
+// at night while Snow is on: a dark blue sky over snow that stays lighter than it
+export const nightSnowFogColor = Color3.fromRGB(58, 68, 92);
+const nightSnowAmbient = Color3.fromRGB(62, 72, 98);
+const nightSnowCloudColor = Color3.fromRGB(70, 86, 125);
+/** Storm clouds at full {@link AtmosphereService.storm}, and how much of the light they take at most */
+const stormCloudColor = Color3.fromRGB(95, 100, 108);
+const stormDimming = 0.6;
 const IS_DEFAULT_ATMO_COLOR = Config.AtmosphereColor === Color3.fromRGB(115, 180, 255);
 // mesh extents via CreateMeshPartAsync: DistantSurface 277.99 x 92.54 x 277.99, EarthSurface 50 cubed
 const SURFACE_SCALE = new Vector3(700, 1000, 700);
@@ -116,6 +128,23 @@ const SURFACE_RIM_RADIUS = 700 * (277.9919738769531 / 2);
 const SURFACE_RIM_DROP = 1000 * (92.539794921875 / 2);
 const SURFACE_DEPTH = 54996.930114;
 const EARTH_MESH_RADIUS = 50 / 2;
+/** Below this altitude the disc keeps SURFACE_DEPTH */
+const SURFACE_HOLD_ALTITUDE = 200000;
+/** Rim depth over the depth at which the camera sees the planet's limb, as the disc sits at SURFACE_HOLD_ALTITUDE */
+const SURFACE_RIM_TO_LIMB = 0.833;
+/** The planet's radius, in the units of the atmosphere's altitude x */
+const EARTH_RADIUS = 20925656.2;
+/**
+ * The planet is drawn this far below the camera, its radius shrunk by the same factor as its distance, so it covers the
+ * angle the real planet would. 322000 below x 1050000, 100000 above x 3380000, and inversely with x between: within
+ * 5% of the distances the 3D Atmosphere script's fitted curves used.
+ */
+const planetDrawDistance = (x: number) => math.clamp(3.38e11 / x, 100000, 322000);
+const initialPlanetRotation = CFrame.fromOrientation(
+	math.rad(Config.InitialPlanetOrientation.X),
+	math.rad(Config.InitialPlanetOrientation.Y),
+	math.rad(Config.InitialPlanetOrientation.Z),
+);
 
 /**
  * Translates the 3D Atmosphere LocalScript into a HostedService.
@@ -128,16 +157,63 @@ const EARTH_MESH_RADIUS = 50 / 2;
  */
 type TerminatorParts = { readonly part: Part; readonly mesh: FileMesh; readonly texture: Decal };
 
+const fogKeybind = Keybinds.registerDefinition("environment_fog", ["Environment", "Toggle Fog"], []);
+
 @injectable
 export class AtmosphereService extends HostedService {
 	private camera() {
-		return Workspace.CurrentCamera!;
+		return PerspectiveService.camera()!;
 	}
 
 	// This service is the only writer of every property passed to write(), so an entry here always matches the
 	// instance and an equal write can be skipped. Most of the scene holds still between frames while the camera
 	// does, and a skipped write saves the 0.4-1 µs engine call.
 	private readonly written = new Map<Instance, Map<string, unknown>>();
+
+	private readonly _inSpace = new ObservableValue(false);
+	readonly inSpace = this._inSpace.asReadonly(); // camera above ZeroAirHeight, where the sky is fully black
+
+	/** 0 to 1, how far the fog has closed in to {@link weatherFogEnd}; set by WeatherController while snow or rain falls */
+	weatherFog = 0;
+	weatherFogEnd = math.huge;
+	/** The colour the weather fog turns, by day and by night */
+	weatherFogColor = snowFogColor;
+	weatherNightFogColor = nightSnowFogColor;
+	/** Whether the Snow setting is on; set by WeatherController */
+	snow = false;
+	/** The least cloud cover while snow or rain falls, set by WeatherController */
+	weatherCloudCover = 0;
+	/** 0 to 1, how much a rainstorm darkens the clouds and the light; set by WeatherController */
+	storm = 0;
+	/** The farthest the fog may end, so far land fades toward the sky's colour; set by SkyEffectsController */
+	hazeEnd = math.huge;
+	/** Whether the glow drawn over the screen at the sun shows; set by GraphicsSettingsController */
+	sunGlare = true;
+	/** Leaves out the fog of the weather, of haze and of the player's visibility setting; set by Cutscene */
+	clearView = false;
+
+	/** A fog distance, drawn in by haze and by falling snow or rain, and capped by the player's visibility setting */
+	private writeFogDistance(key: "FogStart" | "FogEnd", distance: number) {
+		if (this.clearView) return this.write(Lighting, key, distance);
+
+		const fog = this.fogConfig;
+		const hazed = key === "FogEnd" ? math.min(distance, this.hazeEnd) : distance;
+		const weather = hazed + (math.min(hazed, key === "FogEnd" ? this.weatherFogEnd : 0) - hazed) * this.weatherFog;
+		this.write(Lighting, key, fog.limit ? math.min(weather, fog.visibility) : weather);
+	}
+	/** The fog color, turned to the weather's by falling snow or rain (darkened with `daylight`, 0 to 1), or the player's own in its place */
+	private writeFogColor(color: Color3, daylight: number) {
+		if (this.clearView) return this.write(Lighting, "FogColor", color);
+
+		const fog = this.fogConfig;
+		this.write(
+			Lighting,
+			"FogColor",
+			fog.limit && fog.custom
+				? fog.color.color
+				: color.Lerp(this.weatherNightFogColor.Lerp(this.weatherFogColor, daylight), this.weatherFog),
+		);
+	}
 
 	private write<T extends Instance, K extends keyof WritableInstanceProperties<T> & string>(
 		instance: T,
@@ -265,9 +341,22 @@ export class AtmosphereService extends HostedService {
 		coverage: number;
 	};
 	private cloudConfig: TerrainConfiguration["cloud"];
+	private fogConfig: TerrainConfiguration["fog"];
 
-	constructor(@inject playerData: PlayerDataStorage) {
+	constructor(@inject playerData: PlayerDataStorage, @inject keybinds: Keybinds) {
 		super();
+
+		this.event.subscribeRegistration(() =>
+			keybinds.fromDefinition(fogKeybind).onDown(() => {
+				playerData.sendPlayerConfig({ environment: { terrain: { fog: { limit: !this.fogConfig.limit } } } });
+				return "Sink";
+			}),
+		);
+
+		this.fogConfig = playerData.config.get().environment.terrain.fog;
+		this.event
+			.addObservable(playerData.config.fReadonlyCreateBased((c) => c.environment.terrain.fog))
+			.subscribe((c) => (this.fogConfig = c));
 
 		this.cloudConfig = playerData.config.get().environment.terrain.cloud;
 		this.event
@@ -425,7 +514,6 @@ export class AtmosphereService extends HostedService {
 
 		// ── Raycast params ────────────────────────────────────────────────
 		const rayParams = new RaycastParams();
-		rayParams.FilterType = Enum.RaycastFilterType.Exclude;
 		this.rayParams = rayParams;
 		this.rayParamsOne = [this.atmosphere];
 		this.rayParamsTwo = [this.atmosphere, this.atmosphere]; // second slot replaced per-frame
@@ -508,7 +596,7 @@ export class AtmosphereService extends HostedService {
 		const sun3D = this.sun3D;
 
 		if (Config.EnableSun) {
-			this.sunGui.screen.Enabled = true;
+			this.sunGui.screen.Enabled = this.sunGlare;
 			this.skyGround.SunTextureId = this.skySpace.SunTextureId = "rbxasset://sky/sun.jpg";
 		} else {
 			this.sunGui.screen.Enabled = false;
@@ -527,7 +615,7 @@ export class AtmosphereService extends HostedService {
 		const [screenPosition, isVisible] = this.camera().WorldToScreenPoint(sunPosition);
 		const camToSunDir = sunDirV.mul(999).sub(camCF.LookVector);
 		const sunElevation = math.deg(math.atan(camToSunDir.Y / math.sqrt(camToSunDir.X ** 2 + camToSunDir.Z ** 2)));
-		const horizElev = -math.deg(math.acos(20925656.2 / (20925656.2 + x)));
+		const horizElev = -math.deg(math.acos(EARTH_RADIUS / (EARTH_RADIUS + x)));
 		const camZoomDist = this.camera().Focus.Position.sub(camPos).Magnitude;
 		const horizElevSunsetDiff = sunElevation - horizElev;
 		const apparentDiameter = Config.SunApparentDiameter;
@@ -552,13 +640,16 @@ export class AtmosphereService extends HostedService {
 
 		if (camZoomDist <= 1.1) {
 			this.rayParamsTwo[1] = this.character;
-			this.rayParams.FilterDescendantsInstances = this.rayParamsTwo;
+			this.rayParams.ExcludeInstances = this.rayParamsTwo;
 		} else {
-			this.rayParams.FilterDescendantsInstances = this.rayParamsOne;
+			this.rayParams.ExcludeInstances = this.rayParamsOne;
 		}
 
-		const obstructed = Workspace.Raycast(camPos, sunDirV.mul(999), this.rayParams);
-		const isObstructed = obstructed !== undefined;
+		// 15000 is the longest ray Roblox allows; the island's mountains are often thousands of studs away
+		const isObstructed =
+			isVisible &&
+			sunElevation > horizElev &&
+			Workspace.Raycast(camPos, sunDirV.mul(15000), this.rayParams) !== undefined;
 
 		const [sunTex, sunTex2, sunTex3] = [this.sunGui.texture1, this.sunGui.texture2, this.sunGui.texture3];
 
@@ -623,8 +714,11 @@ export class AtmosphereService extends HostedService {
 			sunTex3.Rotation = sunTex.Rotation;
 			sunTex3.ImageTransparency = sunTex.ImageTransparency;
 		} else {
-			sunTex.TweenSize(UDim2.fromOffset(-5, -5), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.1, true);
-			sunTex2.TweenSize(UDim2.fromOffset(-5, -5), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.1, true);
+			// once both have shrunk to nothing the tween already running finishes on its own
+			if (sunTex.Size.X.Offset > 0 || sunTex2.Size.X.Offset > 0) {
+				sunTex.TweenSize(UDim2.fromOffset(-5, -5), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.1, true);
+				sunTex2.TweenSize(UDim2.fromOffset(-5, -5), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.1, true);
+			}
 			sunTex3.Size = sunTex.Size;
 		}
 
@@ -753,15 +847,17 @@ export class AtmosphereService extends HostedService {
 		const x = (camPosY + altOff) * scaleFactor;
 		const altExp = 2 ** (-x / 500000);
 		const xOverSF = camPosY + altOff;
+		const visualAltitude = xOverSF / Config.AltitudeStretch;
+		this._inSpace.set(xOverSF >= GameEnvironment.ZeroAirHeight);
 		const altitudeFade =
-			xOverSF <= 0
+			visualAltitude <= 0
 				? 0
-				: xOverSF <= 2500
-					? xOverSF / 2500
-					: xOverSF <= 15000
+				: visualAltitude <= 2500
+					? visualAltitude / 2500
+					: visualAltitude <= 15000
 						? 1
-						: xOverSF <= 20000
-							? 1 - (xOverSF - 15000) / 5000
+						: visualAltitude <= 20000
+							? 1 - (visualAltitude - 15000) / 5000
 							: 0;
 
 		const H1 = 6 * altExp;
@@ -776,8 +872,9 @@ export class AtmosphereService extends HostedService {
 		const sunDirV = Lighting.GetSunDirection();
 		const camToSunDir = sunDirV.mul(999).sub(camCF.LookVector);
 		const sunElevation = math.deg(math.atan(camToSunDir.Y / math.sqrt(camToSunDir.X ** 2 + camToSunDir.Z ** 2)));
-		const horizElev = -math.deg(math.acos(20925656.2 / (20925656.2 + math.clamp(x, 0, math.huge))));
+		const horizElev = -math.deg(math.acos(EARTH_RADIUS / (EARTH_RADIUS + math.clamp(x, 0, math.huge))));
 		const horizElevSunsetDiff = sunElevation - horizElev;
+		const daylight = math.clamp(horizElevSunsetDiff / 10, 0, 1);
 		const earthTransAltMult = 1 / (1 + 5 ** (horizElevSunsetDiff - 4));
 		const lookAngle = math.deg(
 			math.atan(camCF.LookVector.Y / math.sqrt(camCF.LookVector.X ** 2 + camCF.LookVector.Z ** 2)),
@@ -800,7 +897,7 @@ export class AtmosphereService extends HostedService {
 		const updateEarthAtmoColor = () => {
 			if (IS_DEFAULT_ATMO_COLOR) {
 				const groundAtmoFactor =
-					math.clamp(1 - xOverSF / 32808, 0, 1) * (math.clamp(horizElevSunsetDiff, 0, 10) / 10);
+					math.clamp(1 - visualAltitude / 32808, 0, 1) * (math.clamp(horizElevSunsetDiff, 0, 10) / 10);
 				this.write(
 					this.atmosphere,
 					"Color",
@@ -808,39 +905,32 @@ export class AtmosphereService extends HostedService {
 				);
 
 				const sunsetFade15 = math.clamp(horizElevSunsetDiff / H15, 0, 1);
-				const altitudeFade = 1 - math.clamp((xOverSF - 100000) / 20000, 0, 1);
+				const altitudeFade = 1 - math.clamp((visualAltitude - 100000) / 20000, 0, 1);
 				const fc = fogBandColor;
-				this.write(
-					Lighting,
-					"FogColor",
+				this.writeFogColor(
 					new Color3(
 						fc.R * (1 + 0.0434782608695652 * sunsetFade15 * altitudeFade),
 						fc.G * (1 + 0.2222222222222222 * sunsetFade15 * altitudeFade),
 						fc.B * (1 + 0.4313725490196079 * sunsetFade15 * altitudeFade),
 					),
+					daylight,
 				);
 			} else {
 				this.write(this.atmosphere, "Color", Colors.black);
-				this.write(Lighting, "FogColor", fogBandColor);
+				this.writeFogColor(fogBandColor, daylight);
 			}
 		};
 		const updateEarthApparentMovement = () => {
-			const earthPos = this.earth.surface.CFrame.Position;
-			const earthOrientation = this.earth.surface.CFrame.sub(earthPos);
 			const scaleVal = Config.Scale;
-			const hrpVel = this.humanoidRootPart.Velocity;
-			const hrpY = this.humanoidRootPart.Position.Y;
-			const circumference = (2 * math.pi * (20925656.2 + hrpY * scaleVal)) / 360;
-			const velocityX = ((hrpVel.X / scaleVal) * dt) / circumference;
-			const velocityZ = ((hrpVel.Z / scaleVal) * dt) / circumference;
-			const rotationSpeed = CFrame.Angles(math.rad(-velocityZ), 0, math.rad(velocityX));
-			const newEarthRotation = rotationSpeed.mul(earthOrientation);
-			const newEarthOrientation = newEarthRotation.add(earthPos);
-
+			const hrpPos = this.humanoidRootPart.Position;
 			if (Config.EnableApparentPlanetRotation) {
-				this.write(this.earth.surface, "CFrame", newEarthOrientation);
-			} else {
-				this.write(this.earth.surface, "CFrame", earthOrientation);
+				const turnX = hrpPos.X / scaleVal / EARTH_RADIUS;
+				const turnZ = hrpPos.Z / scaleVal / EARTH_RADIUS;
+				this.write(
+					this.earth.surface,
+					"CFrame",
+					CFrame.Angles(-turnZ, 0, turnX).mul(initialPlanetRotation).add(this.earthPosVec),
+				);
 			}
 
 			if (this.clockTimeExists && Config.EnableApparentSunMovement) {
@@ -848,6 +938,10 @@ export class AtmosphereService extends HostedService {
 			}
 
 			if (Config.EnableApparentSunMovement) {
+				const hrpVel = this.humanoidRootPart.Velocity;
+				const circumference = (2 * math.pi * (EARTH_RADIUS + hrpPos.Y * scaleVal)) / 360;
+				const velocityX = ((hrpVel.X / scaleVal) * dt) / circumference;
+				const velocityZ = ((hrpVel.Z / scaleVal) * dt) / circumference;
 				this.sunOffsetX += velocityX * 4;
 				this.sunOffsetZ += -velocityZ;
 				if (Config.EquatorialMovementOnly) {
@@ -856,101 +950,51 @@ export class AtmosphereService extends HostedService {
 					Lighting.SetMinutesAfterMidnight(this.initialTime * 60 + this.sunOffsetX);
 					this.write(Lighting, "GeographicLatitude", this.initialGL + this.sunOffsetZ);
 				}
-				const hrpPos = this.humanoidRootPart.Position;
 				if (hrpPos.X >= -10000 && hrpPos.X < 10000 && hrpPos.Z >= -10000 && hrpPos.Y + altOff < 1000) {
 					this.sunOffsetX = 0;
 					this.sunOffsetZ = 0;
-					this.write(this.earth.surface, "Orientation", Config.InitialPlanetOrientation);
 				}
 			}
 		};
 		const updateEarthPosition = () => {
 			// lua has no branch for x <= 0; keep the last finite geometry instead of evaluating NaN powers
 			if (x <= 0) return;
-			let earthPositionEquation: number;
-
-			if (x > 100000 && x <= 1000000) {
-				earthPositionEquation =
-					xOverSF -
-					(x -
-						(x -
-							100000 +
-							7306.78 * x ** 0.872004 +
-							-266624 * x ** -0.0237557 +
-							-7309.42 * x ** 0.87197956847));
-				this.earthMeshEquation =
-					(-25.3972387974 * x ** 1.05354335619 + 25.4369609378 * x ** 1.05342854607 + 101237.056899) /
-					8.13653899048;
-				this.write(
-					this.earth.texture,
-					"Transparency",
-					(1 - earthTransparency) / (1 + 1.0001 ** (x - 150000)) + earthTransparency,
-				);
-				this.write(this.terminator.texture, "Transparency", 1 / (1 + 1.00002 ** (x - 500000)) + showTerminator);
-				this.write(this.earth.surface, "Transparency", 1 / (1 + 1.0001 ** (x - 150000)) + earthTransAltMult);
-			} else if (x > 1000000 && x <= 3500000) {
-				earthPositionEquation =
-					xOverSF -
-					(x -
-						(2.0240445172e13 / (x ** -1.61220817515 - 0.410381984491) +
-							-2.9626966906e11 / (x + 55704.2710045) +
-							4.9320988669e13) -
-						(x - 100000) +
-						836.387);
-				this.earthMeshEquation = 100000000000 / x / 8.13653899048;
-				this.write(this.earth.texture, "Transparency", earthTransparency);
-				this.write(this.terminator.texture, "Transparency", 0 + showTerminator);
-				this.write(this.earth.surface, "Transparency", 0);
-			} else if (x > 3500000 && x <= 5246873.871) {
-				earthPositionEquation = xOverSF - (x - (1.00123264194 * x - 106467.5166));
-				this.earthMeshEquation =
-					(7.8380064061e17 * (x + 222825889.501) ** -1.50563875544 - 177960.408667) / 8.13653899048;
-				this.write(this.earth.texture, "Transparency", earthTransparency);
-				this.write(this.terminator.texture, "Transparency", 0 + showTerminator);
-				this.write(this.earth.surface, "Transparency", 0);
-			} else if (x > 5246873.871 && x <= 67263000) {
-				const [a3, b3, c3, d3, f3, m3, n3, o3, p3, q3, r3, s3, t3b, u3, A3, B3, C3, D3, E3, F3, G3] = [
-					4709.38474994, 1.01381720703491, -204535111.700394, 0.35687924465605, -218410.864076,
-					1.03658947921442, 1002557179.90194, 0.30452396966735, -1283983614.10178, 0.25251698544549,
-					214169.771949, 1.03688424616217, -5.0691452176e10, -0.36586684180984, -3431253.77136,
-					0.999999652745506, 0.636617990425165, -4568303.25078, 0.999999267725124, -1.20549365154807,
-					3229298347.72085,
-				];
-				earthPositionEquation = xOverSF - (x - (x - 100000));
-				this.earthMeshEquation =
-					(a3 * x ** b3 +
-						c3 * x ** d3 +
-						f3 * x ** m3 +
-						n3 * x ** o3 +
-						p3 * x ** q3 +
-						r3 * x ** s3 +
-						t3b * x ** u3 +
-						A3 * B3 ** (x - C3) +
-						D3 * E3 ** (x - F3) +
-						G3) /
-					8.13653899048;
-				this.write(this.earth.texture, "Transparency", earthTransparency);
-				this.write(this.terminator.texture, "Transparency", 0 + showTerminator);
-				this.write(this.earth.surface, "Transparency", 0);
-			} else if (x > 67263000) {
-				const [g3, h3] = [8.5549040903e11, -0.487707702858];
-				const [i3, j3, k3] = [-8.5504558849e11, -0.487681650235, 1321.30366835];
-				earthPositionEquation = xOverSF - (x - (x - 100000));
-				this.earthMeshEquation = (g3 * x ** h3 + i3 * x ** j3 + k3) / 8.13653899048;
-				this.write(this.earth.texture, "Transparency", earthTransparency);
-				this.write(this.terminator.texture, "Transparency", 0 + showTerminator);
-				this.write(this.earth.surface, "Transparency", 0);
+			// camera to the planet's centre
+			let earthDistance: number;
+			if (x > 100000) {
+				earthDistance = planetDrawDistance(x);
+				this.earthMeshEquation = (earthDistance * EARTH_RADIUS) / (EARTH_RADIUS + x) / EARTH_MESH_RADIUS;
+				if (x <= 1000000) {
+					this.write(
+						this.earth.texture,
+						"Transparency",
+						(1 - earthTransparency) / (1 + 1.0001 ** (x - 150000)) + earthTransparency,
+					);
+					this.write(
+						this.terminator.texture,
+						"Transparency",
+						1 / (1 + 1.00002 ** (x - 500000)) + showTerminator,
+					);
+					this.write(
+						this.earth.surface,
+						"Transparency",
+						1 / (1 + 1.0001 ** (x - 150000)) + earthTransAltMult,
+					);
+				} else {
+					this.write(this.earth.texture, "Transparency", earthTransparency);
+					this.write(this.terminator.texture, "Transparency", 0 + showTerminator);
+					this.write(this.earth.surface, "Transparency", 0);
+				}
 			} else {
-				// x <= 100000 && x > 0
-				earthPositionEquation =
-					xOverSF -
+				// hidden down here; the airglow still takes its size from it
+				earthDistance =
 					(x -
 						(x -
 							100000 +
 							7306.78 * x ** 0.872004 +
 							-266624 * x ** -0.0237557 +
 							-7309.42 * x ** 0.87197956847)) /
-						8.13653899048;
+					8.13653899048;
 				this.earthMeshEquation =
 					-25.3972387974 * x ** 1.05354335619 + 25.4369609378 * x ** 1.05342854607 + 101237.056899;
 				this.write(this.earth.texture, "Transparency", 1);
@@ -968,7 +1012,7 @@ export class AtmosphereService extends HostedService {
 				earthTerminatorY = 1.2;
 			}
 
-			this.earthPosVec = new Vector3(camPosX, earthPositionEquation - altOff, camPosZ);
+			this.earthPosVec = new Vector3(camPosX, camPosY - earthDistance, camPosZ);
 			this.write(this.earth.surface, "Position", this.earthPosVec);
 			this.write(this.terminator.part, "Position", this.earthPosVec);
 			this.write(this.terminator2.part, "Position", this.earthPosVec);
@@ -1053,7 +1097,7 @@ export class AtmosphereService extends HostedService {
 		};
 
 		const updateAtmosphericReflection = () => {
-			const altitudeDensityScalar = math.clamp(1 - xOverSF / 5000, 0, 1);
+			const altitudeDensityScalar = math.clamp(1 - visualAltitude / 5000, 0, 1);
 
 			const cloud = this.cloudConfig;
 			if (cloud.auto) {
@@ -1072,12 +1116,18 @@ export class AtmosphereService extends HostedService {
 				this.cloud.coverage = cloud.cover;
 			}
 
-			const atmosphericReflFactor = math.clamp(horizElevSunsetDiff / 10, 0, 1);
 			const reflColor = Config.AtmosphereReflectionColor;
-			this.write(Lighting, "Ambient", reflColor.mul(atmosphericReflFactor));
-			this.write(this.cloud.instance, "Color", Colors.white.mul(atmosphericReflFactor));
+			this.write(Lighting, "Ambient", reflColor.mul(daylight));
+			this.write(
+				this.cloud.instance,
+				"Color",
+				(this.snow ? nightSnowCloudColor.Lerp(Colors.white, daylight) : Colors.white.mul(daylight)).Lerp(
+					stormCloudColor.mul(daylight),
+					this.storm,
+				),
+			);
 			this.write(this.cloud.instance, "Density", this.cloud.density * altitudeDensityScalar);
-			this.write(this.cloud.instance, "Cover", this.cloud.coverage);
+			this.write(this.cloud.instance, "Cover", math.max(this.cloud.coverage, this.weatherCloudCover));
 		};
 
 		const updateTwilightColors = () => {
@@ -1110,8 +1160,7 @@ export class AtmosphereService extends HostedService {
 					((colorGRes / 17.75) * (horizElevSunsetDiff + 14)) / 255,
 					((colorBRes / 17.75) * (horizElevSunsetDiff + 14)) / 255,
 				);
-				this.write(
-					Lighting,
+				this.writeFogDistance(
 					"FogEnd",
 					(-100000 * (horizElevSunsetDiff - 3.75) + 100000) * this.fogEndRatio * atmoThinness,
 				);
@@ -1147,8 +1196,7 @@ export class AtmosphereService extends HostedService {
 					((colorGRes / 17.75) * (horizElevSunsetDiff + 14)) / 255,
 					((colorBRes / 17.75) * (horizElevSunsetDiff + 14)) / 255,
 				);
-				this.write(
-					Lighting,
+				this.writeFogDistance(
 					"FogEnd",
 					(-25000 * horizElevSunsetDiff + 475000) * this.fogEndRatio * atmoThinness,
 				);
@@ -1184,8 +1232,7 @@ export class AtmosphereService extends HostedService {
 					((colorGRes / 17.75) * (horizElevSunsetDiff + 14)) / 255,
 					((colorBRes / 17.75) * (horizElevSunsetDiff + 14)) / 255,
 				);
-				this.write(
-					Lighting,
+				this.writeFogDistance(
 					"FogEnd",
 					((550000 / 7) * (horizElevSunsetDiff + 7) + 650000) * this.fogEndRatio * atmoThinness,
 				);
@@ -1197,7 +1244,7 @@ export class AtmosphereService extends HostedService {
 			} else if (horizElevSunsetDiff < -14) {
 				outdoorAmbientBrightEq = Config.OutdoorAmbientBrightnessNight / 255;
 				fogBandColor = Colors.black;
-				this.write(Lighting, "FogEnd", 100000 * this.fogEndRatio * atmoThinness);
+				this.writeFogDistance("FogEnd", 100000 * this.fogEndRatio * atmoThinness);
 				this.write(this.distantSurface, "Color", Colors.black);
 				sunBright = Config.NightBrightness;
 				this.write(this.airglow.part, "Transparency", Config.AirglowTransparency + this.airglowTransparency);
@@ -1207,7 +1254,7 @@ export class AtmosphereService extends HostedService {
 				// horizElevSunsetDiff >= 3.75 — broad daylight
 				outdoorAmbientBrightEq = Config.OutdoorAmbientBrightnessDay / 255;
 				fogBandColor = Config.AtmosphereColor;
-				this.write(Lighting, "FogEnd", 100000 * this.fogEndRatio * atmoThinness);
+				this.writeFogDistance("FogEnd", 100000 * this.fogEndRatio * atmoThinness);
 				this.write(this.distantSurface, "Color", Config.DistantSurfaceColor);
 				sunBright = Config.SunlightBrightness;
 				this.write(this.airglow.part, "Transparency", 1);
@@ -1430,21 +1477,34 @@ export class AtmosphereService extends HostedService {
 				earthDistance > 0
 					? math.asin(math.clamp((this.earthMeshEquation * EARTH_MESH_RADIUS) / earthDistance, 0, 1))
 					: 0;
+			// The disc shows through the planet, so the planet's near side has to stay in front of it. At a fixed depth
+			// the planet recedes past it, and above SURFACE_HOLD_ALTITUDE it paints a ring over the planet's edge; from
+			// there it keeps its rim at the share of the limb's depth it has at that altitude.
+			const planetRadius = this.earthMeshEquation * EARTH_MESH_RADIUS;
+			const limbDepth = earthDistance - planetRadius ** 2 / earthDistance;
+			const surfaceDepth =
+				limb <= 0 || visualAltitude <= SURFACE_HOLD_ALTITUDE
+					? SURFACE_DEPTH
+					: math.max(
+							SURFACE_DEPTH,
+							SURFACE_RIM_TO_LIMB *
+								limbDepth *
+								(1 + (SURFACE_RIM_DROP * math.tan(limb)) / SURFACE_RIM_RADIUS),
+						);
 			const surfaceScale = SURFACE_SCALE.mul(
-				limb <= 0 ? 1 : math.min(1, SURFACE_DEPTH / (SURFACE_RIM_DROP + SURFACE_RIM_RADIUS / math.tan(limb))),
+				limb <= 0 ? 1 : math.min(1, surfaceDepth / (SURFACE_RIM_DROP + SURFACE_RIM_RADIUS / math.tan(limb))),
 			);
+			const distY = xOverSF - surfaceDepth - altOff;
 
 			if (x > 100000 && x < 5246873.871) {
 				this.fogEndRatio = 4377.1 / (x + 180020.1514) ** 0.810723 + 0.83211;
 				const [r, u, l, o] = [208974, -62832.1, -1.3935e10, -109932];
 				const [w, p, m, n] = [-167.036, -0.109192, -24.6005, 9554.31];
 				const atmoY = xOverSF - (x - (x - 36799.1218621)) - altOff;
-				const distY = xOverSF - (x - (x - 54996.930114)) - altOff;
 				this.write(this.atmosphere, "Position", new Vector3(camPosX, atmoY, camPosZ));
 				this.write(this.distantSurface, "Position", new Vector3(camPosX, distY, camPosZ));
 				this.write(this.surfaceMesh, "Scale", surfaceScale);
-				this.write(
-					Lighting,
+				this.writeFogDistance(
 					"FogStart",
 					(15 / (0.0000984275 + 0.38 ** (x ** 0.193962 + 0.00154112)) - 69535.15141) * atmoHeight,
 				);
@@ -1477,7 +1537,7 @@ export class AtmosphereService extends HostedService {
 					),
 				);
 				this.write(this.surfaceMesh, "Scale", new Vector3(700, 25 * (x / 10000 - 10) ** 2 + 1000, 700));
-				this.write(Lighting, "FogStart", 0);
+				this.writeFogDistance("FogStart", 0);
 				const [a6, b6, c6] = [2.7154155381e19, -5.1373398109e19, 9.1620578497e9];
 				const [d6, f6, g6] = [9.1430590143e9, 2.421957201e19, 9.1219469736e9];
 				const meshW =
@@ -1501,7 +1561,7 @@ export class AtmosphereService extends HostedService {
 					new Vector3(camPosX, xOverSF - (x - (2.95 * x - 162000)) - altOff, camPosZ),
 				);
 				this.write(this.surfaceMesh, "Scale", new Vector3(700, 25 * (x / 10000 - 10) ** 2 + 1000, 700));
-				this.write(Lighting, "FogStart", 0);
+				this.writeFogDistance("FogStart", 0);
 				const [a6, b6, c6] = [2.7154155381e19, -5.1373398109e19, 9.1620578497e9];
 				const [d6, f6, g6] = [9.1430590143e9, 2.421957201e19, 9.1219469736e9];
 				const meshW =
@@ -1520,7 +1580,7 @@ export class AtmosphereService extends HostedService {
 					new Vector3(camPosX, xOverSF - (x - (-162000 + x)) - altOff, camPosZ),
 				);
 				this.write(this.surfaceMesh, "Scale", new Vector3(700, 3500, 700));
-				this.write(Lighting, "FogStart", 0);
+				this.writeFogDistance("FogStart", 0);
 				this.write(this.mesh, "Scale", new Vector3(7600, 2940, 7600));
 			} else if (x >= 5246873.871 && x < 21588000) {
 				const a4 = -98579869.1664111,
@@ -1546,11 +1606,7 @@ export class AtmosphereService extends HostedService {
 					"Position",
 					new Vector3(camPosX, xOverSF - (x - (x - 36799.1218621)) - altOff, camPosZ),
 				);
-				this.write(
-					this.distantSurface,
-					"Position",
-					new Vector3(camPosX, xOverSF - (x - (x - 54996.930114)) - altOff, camPosZ),
-				);
+				this.write(this.distantSurface, "Position", new Vector3(camPosX, distY, camPosZ));
 				this.write(this.surfaceMesh, "Scale", surfaceScale);
 				const a5 = -0.135104923621362,
 					b5 = 1.19884862566049,
@@ -1558,7 +1614,7 @@ export class AtmosphereService extends HostedService {
 				const d5 = -0.185581758943347,
 					f5 = 0.136066310685175,
 					g5 = 1.19845394730869;
-				this.write(Lighting, "FogStart", (a5 * x ** b5 + c5 * x ** d5 + f5 * x ** g5) * atmoHeight);
+				this.writeFogDistance("FogStart", (a5 * x ** b5 + c5 * x ** d5 + f5 * x ** g5) * atmoHeight);
 				const meshW = a2 / (b2 * (x - c2) ** d2) + f2;
 				this.write(this.mesh, "Scale", new Vector3(meshW, 3000, meshW));
 			} else {
@@ -1586,13 +1642,9 @@ export class AtmosphereService extends HostedService {
 					"Position",
 					new Vector3(camPosX, xOverSF - (x - (x - 36799.1218621)) - altOff, camPosZ),
 				);
-				this.write(
-					this.distantSurface,
-					"Position",
-					new Vector3(camPosX, xOverSF - (x - (x - 54996.930114)) - altOff, camPosZ),
-				);
+				this.write(this.distantSurface, "Position", new Vector3(camPosX, distY, camPosZ));
 				this.write(this.surfaceMesh, "Scale", surfaceScale);
-				this.write(Lighting, "FogStart", 87751.051 * atmoHeight);
+				this.writeFogDistance("FogStart", 87751.051 * atmoHeight);
 				const meshW = a2 / (b2 * (x - c2) ** d2) + f2;
 				this.write(this.mesh, "Scale", new Vector3(meshW, 3000, meshW));
 			}
@@ -1786,8 +1838,16 @@ export class AtmosphereService extends HostedService {
 				const [sunR2, sunG2, sunB2] = Color3s.toTuple(Config.SunriseSunlightColor);
 				const inv6altExp = 6 * altExp;
 				const hesd10 = this.horizElevSunsetDiff10;
-				this.write(Lighting, "OutdoorAmbient", Color3s.fromValue(outdoorAmbientBrightEq));
-				this.write(Lighting, "Brightness", sunBright);
+				const outdoorAmbient = Color3s.fromValue(outdoorAmbientBrightEq);
+				this.write(
+					Lighting,
+					"OutdoorAmbient",
+					(this.snow ? nightSnowAmbient.Lerp(outdoorAmbient, daylight) : outdoorAmbient).Lerp(
+						Colors.black,
+						this.storm * stormDimming,
+					),
+				);
+				this.write(Lighting, "Brightness", sunBright * (1 - this.storm * stormDimming));
 				this.write(
 					Lighting,
 					"ColorShift_Top",
@@ -1830,7 +1890,7 @@ export class AtmosphereService extends HostedService {
 			updateEarthAtmoColor();
 			updateAtmosphericReflection();
 
-			const wantGroundSky = xOverSF < 10000;
+			const wantGroundSky = visualAltitude < 10000;
 			if (wantGroundSky !== this.skyIsGround) {
 				this.skyIsGround = wantGroundSky;
 				this.skyGround.Parent = wantGroundSky ? Lighting : undefined;

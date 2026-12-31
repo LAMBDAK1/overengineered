@@ -1,11 +1,10 @@
 import { Players, ReplicatedStorage, RunService, UserInputService, Workspace } from "@rbxts/services";
 import { SoundController } from "client/controller/SoundController";
-import { castCursor, getCursorPoint, hitFaceNormal } from "client/CursorService";
+import { castCursor, castScreenCenter, getCursorPoint, hitFaceNormal } from "client/CursorService";
 import { Anim } from "client/gui/Anim";
 import { BlockPreviewControl } from "client/gui/buildmode/BlockPreviewControl";
 import { BlockSelectionControl } from "client/gui/buildmode/BlockSelection";
 import { MaterialColorEditControl } from "client/gui/buildmode/MaterialColorEditControl";
-import { MirrorEditorControl } from "client/gui/buildmode/MirrorEditorControl";
 import { DebugLog } from "client/gui/DebugLog";
 import { LogControl } from "client/gui/static/LogControl";
 import { Signals } from "client/Signals";
@@ -16,18 +15,24 @@ import { ToolBase } from "client/tools/ToolBase";
 import { ClientComponentChild } from "engine/client/component/ClientComponentChild";
 import { Control } from "engine/client/gui/Control";
 import { Interface } from "engine/client/gui/Interface";
+import { ancestry } from "engine/client/gui/WindowGeometry";
 import { InputController } from "engine/client/InputController";
+import { Keybinds } from "engine/client/Keybinds";
 import { Component } from "engine/shared/component/Component";
 import { ComponentChild } from "engine/shared/component/ComponentChild";
 import { Transforms } from "engine/shared/component/Transforms";
+import { GameMaterials } from "engine/shared/data/Materials";
+import { Element } from "engine/shared/Element";
 import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { ArgsSignal } from "engine/shared/event/Signal";
 import { BB } from "engine/shared/fixes/BB";
 import { MathUtils } from "engine/shared/fixes/MathUtils";
+import { PlayerRank } from "engine/shared/PlayerRank";
 import { BlockManager } from "shared/building/BlockManager";
 import { BuildingManager } from "shared/building/BuildingManager";
 import { SharedBuilding } from "shared/building/SharedBuilding";
 import { Colors } from "shared/Colors";
+import { PerspectiveService } from "shared/PerspectiveService";
 import { VectorUtils } from "shared/utils/VectorUtils";
 import { WeaponModule } from "shared/weaponProjectiles/WeaponModuleSystem";
 import type { CursorHit } from "client/CursorService";
@@ -39,12 +44,25 @@ import type { Tooltip } from "client/gui/static/TooltipsControl";
 import type { BuildingMode } from "client/modes/build/BuildingMode";
 import type { ClientBuilding } from "client/modes/build/ClientBuilding";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
+import type { KeybindDefinition } from "engine/client/Keybinds";
+import type { GameMaterialId } from "engine/shared/data/Materials";
 import type { ReadonlyObservableValue } from "engine/shared/event/ObservableValue";
 import type { SharedPlot } from "shared/building/SharedPlot";
 
 const allowedColor = Colors.blue;
 const forbiddenColor = Colors.red;
 const mouse = Players.LocalPlayer.GetMouse();
+
+const buildKeybinds = {
+	rotateX: Keybinds.registerDefinition("build_rotateX", ["Build tool", "Rotate X"], [["T"], ["DPadLeft"]]),
+	rotateY: Keybinds.registerDefinition("build_rotateY", ["Build tool", "Rotate Y"], [["R"], ["DPadUp"]]),
+	rotateZ: Keybinds.registerDefinition("build_rotateZ", ["Build tool", "Rotate Z"], [["Y"], ["DPadRight"]]),
+	place: Keybinds.registerDefinition("build_place", ["Build tool", "Place"], [["ButtonX"]]),
+	pick: Keybinds.registerDefinition("build_pick", ["Build tool", "Pick block"], [["P"]]),
+	multiPlace: Keybinds.registerDefinition("build_multiplace", ["Build tool", "Place several"], [["ButtonR2"]]),
+	fillAxis: Keybinds.registerDefinition("build_fillAxis", ["Build tool", "Turn fill direction"], [["R"]]),
+	select: Keybinds.registerDefinition("build_select", ["Build tool", "Equip"], []),
+};
 
 const fromModelBB = (block: Model, additionalRotation?: CFrame): BB => {
 	const colbox = block.PrimaryPart;
@@ -151,13 +169,7 @@ const getMouseTargetBlockPositionV2 = (
 	targetPosition = addBlockSize(normal, targetPosition);
 
 	if (gridEnabled) {
-		// костыль of fixing the plots position
-		targetPosition = targetPosition.add(new Vector3(0, 0.5, 0.5));
-
 		targetPosition = constrainPositionToGrid(normal, targetPosition);
-
-		// костыль of fixing the plots position
-		targetPosition = targetPosition.sub(new Vector3(0, 0.5, 0.5));
 	}
 
 	return targetPosition;
@@ -188,8 +200,9 @@ namespace Scene {
 		};
 	};
 	class BlockInfo extends Control<BlockInfoDefinition> {
-		constructor(gui: BlockInfoDefinition, selectedBlock: ReadonlyObservableValue<Block | undefined>) {
+		constructor(gui: BlockInfoDefinition, blockSelector: BlockSelectionControl) {
 			super(gui);
+			const selectedBlock = blockSelector.selectedBlock;
 
 			this.visibilityComponent() //
 				.addTransformFunc((enabling) => {
@@ -233,6 +246,41 @@ namespace Scene {
 				},
 				true,
 			);
+			const nameLabel = gui.Frame.NameLabel;
+			const star = Element.create("TextButton", {
+				Name: "FavoriteStar",
+				Text: "★",
+				FontFace: nameLabel.FontFace,
+				TextSize: nameLabel.TextSize,
+				TextStrokeColor3: nameLabel.TextStrokeColor3,
+				TextStrokeTransparency: nameLabel.TextStrokeTransparency,
+				BackgroundTransparency: 1,
+				AnchorPoint: new Vector2(0, 0.5),
+				Size: UDim2.fromOffset(nameLabel.TextSize, nameLabel.TextSize),
+				Parent: nameLabel,
+			});
+			// TextBounds is in screen pixels, Position offsets are before the interface UIScale
+			const placeStar = () => {
+				const [scale] = ancestry(star);
+				star.Position = new UDim2(0, nameLabel.TextBounds.X / math.max(scale, 0.001) + 6, 0.5, 0);
+			};
+			this.event.subscribe(nameLabel.GetPropertyChangedSignal("TextBounds"), placeStar);
+			placeStar();
+
+			const paintStar = () => {
+				const block = selectedBlock.get();
+				const favorited = block !== undefined && blockSelector.isFavorite(block);
+				star.TextColor3 = favorited ? Colors.yellow : Colors.white;
+				star.TextTransparency = favorited ? 0 : 0.5;
+			};
+			this.event.subscribeObservable(selectedBlock, paintStar);
+			this.event.subscribeObservable(blockSelector.favorites, paintStar);
+			paintStar();
+			this.event.subscribe(star.Activated, () => {
+				const block = selectedBlock.get();
+				if (block) blockSelector.toggleFavorite(block);
+			});
+
 			this.event.subscribeObservable(selectedBlock, (block) => {
 				Transforms.create()
 					.moveRelative(this.gui, new UDim2(0, 0, 0, -10), {
@@ -309,7 +357,12 @@ namespace Scene {
 			this.tool = tool;
 
 			const inventory = this.parentGui(mainScreen.registerLeft<BlockSelectionControlDefinition>("Inventory"));
-			this.blockSelector = this.parent(tool.di.resolveForeignClass(BlockSelectionControl, [inventory.instance]));
+			this.blockSelector = this.parent(
+				tool.di.resolveForeignClass(BlockSelectionControl, [
+					inventory.instance,
+					tool.di.resolve<BlockList>().sorted,
+				]),
+			);
 
 			// Unequipping the tool otherwise keeps the selection; optionally drop it (block and category) so the
 			// browser reopens fresh. All three are cleared directly so it doesn't depend on the sync subscription
@@ -330,33 +383,12 @@ namespace Scene {
 					Interface.getInterface<{
 						Tools: { Shared: { Top: { CurrentBlock: BlockInfoDefinition } } };
 					}>().Tools.Shared.Top.CurrentBlock.Clone(),
-					this.blockSelector.selectedBlock,
+					this.blockSelector,
 				),
 			);
 			Anim.wrapInFrame(blockInfo.instance);
 
 			this.parent(di.resolveForeignClass(TouchButtons, [this.blockSelector.selectedBlock]));
-
-			{
-				this.parentGui(mainScreen.addTopRightButton("mirror", 16686412951)) //
-					.addButtonAction(() => (instance.Visible = !instance.Visible));
-
-				const floatingTemplate = Interface.getInterface<{
-					readonly Floating: GuiObject & {
-						readonly Mirror: GuiObject & {
-							readonly Content: MirrorEditorControlDefinition;
-						};
-					};
-				}>().Floating;
-				const instance = floatingTemplate.Mirror.Clone();
-				instance.Parent = floatingTemplate;
-
-				const mirrorEditor = this.parent(new MirrorEditorControl(instance.Content, tool.targetPlot.get()));
-				this.event.subscribeObservable(tool.mirrorMode, (val) => mirrorEditor.value.set(val), true);
-				this.event.subscribe(mirrorEditor.submitted, (val) => tool.mirrorMode.set(val));
-
-				this.onEnable(() => (instance.Visible = false));
-			}
 
 			this.event.subscribeObservable(
 				this.blockSelector.selectedBlock,
@@ -364,7 +396,7 @@ namespace Scene {
 				true,
 			);
 			this.event.subscribeObservable(this.blockSelector.selectedBlock, () => {
-				this.tool.blockRotation.set(CFrame.identity);
+				this.tool.blockRotation.set(this.tool.targetPlot.get().plotDirection);
 				this.tool.blockScale.set(Vector3.one);
 			});
 
@@ -382,6 +414,11 @@ namespace Scene {
 				const mceLayer = this.parentGui(mainScreen.bottom.push());
 				const materialColorEditor = mceLayer.parent(MaterialColorEditControl.autoCreate());
 				materialColorEditor.autoSubscribe(tool.selectedMaterial, tool.selectedColor);
+				this.event.subscribeObservable(
+					playerData.config,
+					(config) => materialColorEditor.setInstanceVisibility(config.interface.buildPaint, "buildPaint"),
+					true,
+				);
 
 				materialColorEditor.materialPipette.onStart.Connect(disable);
 				materialColorEditor.materialPipette.onEnd.Connect(enable);
@@ -523,7 +560,8 @@ namespace SinglePlaceController {
 					ghosts.all((ghost) => plot.bounds.isBBInside(BB.fromModel(ghost))),
 				);
 			const areAllBlocksInsidePlot =
-				plot.bounds.isBBInside(BB.fromModel(this.mainGhost)) && getAreAllGhostsInsidePlot();
+				PlayerRank.isAdminById(Players.LocalPlayer.UserId) ||
+				(plot.bounds.isBBInside(BB.fromModel(this.mainGhost)) && getAreAllGhostsInsidePlot());
 
 			if (areAllBlocksInsidePlot) {
 				this.updateMirrorGhostBlocksPosition();
@@ -555,7 +593,10 @@ namespace SinglePlaceController {
 
 		protected rotateFineTune(rotation: CFrame | Vector3): void {
 			if (typeIs(rotation, "Vector3")) {
-				rotation = CFrame.fromEulerAnglesXYZ(rotation.X, rotation.Y, rotation.Z);
+				const direction = this.plot.get().plotDirection;
+				rotation = direction
+					.mul(CFrame.fromEulerAnglesXYZ(rotation.X, rotation.Y, rotation.Z))
+					.mul(direction.Inverse());
 			}
 
 			SoundController.getUISounds().Build.BlockRotate.PlaybackSpeed = SoundController.randomSoundSpeed();
@@ -585,6 +626,7 @@ namespace SinglePlaceController {
 				id: g.id,
 				color: this.selectedColor.get(),
 				material: this.selectedMaterial.get(),
+				unpainted: this.tool.placesUnpainted(),
 				scale: this.blockScale.get(),
 				location: g.pos,
 				uuid: undefined,
@@ -610,6 +652,10 @@ namespace SinglePlaceController {
 
 			state.subscribeSomethingToCurrentPlot(this, () => this.updateBlockPosition());
 			this.event.subscribe(mouse.Move, () => this.updateBlockPosition());
+			const pick = () => {
+				state.pickBlock();
+				this.updateBlockPosition();
+			};
 			this.event.subInput((ih) => {
 				ih.onMouse1Up(() => {
 					if (Interface.isCursorOnVisibleGui()) {
@@ -618,38 +664,45 @@ namespace SinglePlaceController {
 
 					this.place();
 				}, false);
-				const pick = () => {
-					state.pickBlock();
-					this.updateBlockPosition();
-				};
 				ih.onMouse3Down(pick, false);
-				ih.onKeyDown("P", pick);
-
-				ih.onKeyDown("T", () => this.rotate("x"));
-				ih.onKeyDown("R", () => this.rotate("y"));
-				ih.onKeyDown("Y", () => {
-					if (InputController.isCtrlPressed()) return;
-					this.rotate("z");
-				});
 			});
+
+			const keybinds = di.resolve<Keybinds>();
+			this.event.subscribeRegistration(() =>
+				keybinds.fromDefinition(buildKeybinds.pick).onDown(() => {
+					pick();
+					return "Pass";
+				}),
+			);
+			const rotateOn = (definition: KeybindDefinition, axis: "x" | "y" | "z") =>
+				this.event.subscribeRegistration(() =>
+					keybinds.fromDefinition(definition).onDown(() => {
+						// Ctrl+Y is redo
+						if (axis !== "z" || !InputController.isCtrlPressed()) this.rotate(axis);
+						return "Pass";
+					}),
+				);
+			rotateOn(buildKeybinds.rotateX, "x");
+			rotateOn(buildKeybinds.rotateY, "y");
+			rotateOn(buildKeybinds.rotateZ, "z");
+			this.event.subscribeRegistration(() =>
+				keybinds.fromDefinition(buildKeybinds.place).onDown(() => {
+					this.place();
+					return "Pass";
+				}),
+			);
 		}
 	}
 	@injectable
 	class Touch extends Controller {
-		private prevTarget: CursorHit | undefined;
-
 		constructor(@inject state: BuildTool, @inject di: DIContainer) {
 			super(state, di);
 
 			this.event.subInput((ih) => {
 				ih.onTouchTap(() => {
-					if (!Interface.isCursorOnVisibleGui()) {
-						const hit = castCursor("world");
-						if (hit) {
-							this.prevTarget = hit;
-						}
-					}
+					if (Interface.isCursorOnVisibleGui()) return;
 
+					state.touchTarget = castCursor("world") ?? state.touchTarget;
 					this.updateBlockPosition();
 				}, false);
 			});
@@ -659,13 +712,17 @@ namespace SinglePlaceController {
 			const selectedBlock = this.selectedBlock.get();
 			if (!selectedBlock) return;
 
+			// never from the last touch: that can be a finger on the thumbstick or on the place button
+			const target = (this.tool.touchTarget ??= castScreenCenter("world"));
+			if (!target) return;
+
 			const mainPosition = getMouseTargetBlockPosition(
 				selectedBlock,
 				this.blockRotation.get(),
 				this.blockScale.get(),
 				this.tool.mode.gridEnabled.get(),
 				this.tool.mode.moveGrid.get(),
-				this.prevTarget,
+				target,
 			);
 			super.updateBlockPosition(mainPosition);
 		}
@@ -675,19 +732,7 @@ namespace SinglePlaceController {
 		constructor(@inject state: BuildTool, @inject di: DIContainer) {
 			super(state, di);
 
-			this.event.subInput((ih) => {
-				const pick = () => {
-					state.pickBlock();
-					this.updateBlockPosition();
-				};
-				ih.onMouse3Down(pick, false);
-				ih.onKeyDown("P", pick);
-
-				ih.onKeyDown("ButtonX", () => this.place());
-				ih.onKeyDown("DPadLeft", () => this.rotate("x"));
-				ih.onKeyDown("DPadUp", () => this.rotate("y"));
-				ih.onKeyDown("DPadRight", () => this.rotate("z"));
-			});
+			// picking, placing and the D-pad rotations come from Desktop
 		}
 	}
 
@@ -716,12 +761,13 @@ namespace MultiPlaceController {
 		};
 		private fillRotationMode = 1;
 		private readonly building;
+		private readonly playerData;
 
 		protected constructor(
 			protected readonly pressPosition: Vector3,
 			private readonly selectedBlock: Block,
 			private readonly selectedColor: Color4,
-			private readonly selectedMaterial: Enum.Material,
+			private readonly selectedMaterial: GameMaterialId,
 			private readonly mirrorModes: MirrorMode,
 			private readonly plot: SharedPlot,
 			private readonly blockRotation: CFrame,
@@ -730,6 +776,7 @@ namespace MultiPlaceController {
 		) {
 			super();
 			this.building = di.resolve<ClientBuilding>();
+			this.playerData = di.resolve<PlayerDataStorage>();
 			this.blockMirrorer = this.parent(di.resolveForeignClass(BlockMirrorer));
 			this.floatingText = this.parent(FloatingText.create(BlockGhoster.parent));
 
@@ -745,7 +792,7 @@ namespace MultiPlaceController {
 		}
 		protected updateGhosts(pos?: Vector3) {
 			if (!pos) {
-				const cameraPostion = Workspace.CurrentCamera!.CFrame.Position;
+				const cameraPostion = PerspectiveService.cameraPosition()!;
 				const clickDirection = cameraPostion.sub(getCursorPoint()).Unit;
 				pos = this.getPositionOnBuildingPlane(this.pressPosition, cameraPostion, clickDirection);
 			}
@@ -753,7 +800,9 @@ namespace MultiPlaceController {
 			const plotBounds = this.plot.bounds;
 			const positionsData = this.calculateGhostBlockPositions(this.selectedBlock.model, this.pressPosition, pos);
 			if (!positionsData) return;
-			if (!plotBounds.isPointInside(this.pressPosition)) return;
+			if (!PlayerRank.isAdminById(Players.LocalPlayer.UserId) && !plotBounds.isPointInside(this.pressPosition)) {
+				return;
+			}
 			if (this.oldPositions?.positions === positionsData.positions) return;
 
 			const oldPositions = this.oldPositions?.positions ?? new Set();
@@ -880,12 +929,14 @@ namespace MultiPlaceController {
 				locations.map((b) => [VectorUtils.roundVector3To(b.pos.Position, 0.001), b] as const),
 			).map((_, b) => b);
 
+			const unpainted = !this.playerData.config.get().interface.buildPaint;
 			const response = await this.building.placeOperation.execute({
 				plot: this.plot,
 				blocks: locations.map((loc): PlaceBlockRequest => ({
 					id: loc.id,
 					color: this.selectedColor,
 					material: this.selectedMaterial,
+					unpainted,
 					scale: this.blockScale,
 					location: loc.pos,
 					uuid: undefined,
@@ -903,7 +954,7 @@ namespace MultiPlaceController {
 			pressPosition: Vector3,
 			selectedBlock: Block,
 			selectedColor: Color4,
-			selectedMaterial: Enum.Material,
+			selectedMaterial: GameMaterialId,
 			mirrorModes: MirrorMode,
 			plot: SharedPlot,
 			blockRotation: CFrame,
@@ -928,13 +979,27 @@ namespace MultiPlaceController {
 					this.destroy();
 				};
 				ih.onMouse1Up(buttonUnpress, true);
-				ih.onKeyUp("ButtonR2", buttonUnpress);
 				eh.subscribe(UserInputService.TouchEnded, buttonUnpress);
 			});
+			const keybinds = di.resolve<Keybinds>();
+			this.event.subscribeRegistration(() =>
+				keybinds.fromDefinition(buildKeybinds.multiPlace).onUp(() => {
+					task.spawn(async () => {
+						await this.place();
+						this.destroy();
+					});
+					return "Pass";
+				}),
+			);
 
 			this.event.subscribe(mouse.Move, () => this.updateGhosts());
 			this.event.subscribe(Signals.CAMERA.MOVED, () => this.updateGhosts());
-			this.event.subInput((ih) => ih.onKeyDown("R", () => this.rotateFillAxis()));
+			this.event.subscribeRegistration(() =>
+				keybinds.fromDefinition(buildKeybinds.fillAxis).onDown(() => {
+					this.rotateFillAxis();
+					return "Pass";
+				}),
+			);
 		}
 	}
 	@injectable
@@ -945,7 +1010,7 @@ namespace MultiPlaceController {
 			pressPosition: Vector3,
 			selectedBlock: Block,
 			selectedColor: Color4,
-			selectedMaterial: Enum.Material,
+			selectedMaterial: GameMaterialId,
 			mirrorModes: MirrorMode,
 			plot: SharedPlot,
 			blockRotation: CFrame,
@@ -966,13 +1031,20 @@ namespace MultiPlaceController {
 
 			this.event.subInput((ih) => {
 				ih.onTouchTap(() => {
-					const cameraPostion = Workspace.CurrentCamera!.CFrame.Position;
+					const cameraPostion = PerspectiveService.cameraPosition()!;
 					const clickDirection = cameraPostion.sub(getCursorPoint()).Unit;
 					this.prevTarget = [cameraPostion, clickDirection];
 
 					this.updateGhosts();
 				}, false);
 			});
+		}
+
+		async place() {
+			const response = await super.place();
+			this.destroy();
+
+			return response;
 		}
 
 		protected updateGhosts(): void {
@@ -1015,14 +1087,16 @@ namespace MultiPlaceController {
 		constructor(state: BuildTool, parent: ComponentChild<IController>, @inject di: DIContainer) {
 			super(state, parent);
 
-			this.event.subInput((ih) => {
-				ih.onKeyDown("ButtonR2", () => {
+			const keybinds = di.resolve<Keybinds>();
+			this.event.subscribeRegistration(() =>
+				keybinds.fromDefinition(buildKeybinds.multiPlace).onDown(() => {
 					if (InputController.isShiftPressed()) {
 						// TODO: shift with controller??
 						init(state, parent, di);
 					}
-				});
-			});
+					return "Pass";
+				}),
+			);
 		}
 	}
 
@@ -1077,17 +1151,19 @@ namespace MultiPlaceController {
 /** A tool for building in the world with blocks */
 @injectable
 export class BuildTool extends ToolBase {
-	readonly selectedMaterial = new ObservableValue<Enum.Material>(Enum.Material.Plastic);
+	readonly selectedMaterial = new ObservableValue<GameMaterialId>(GameMaterials.plastic);
 	readonly selectedColor = new ObservableValue<Color4>({ color: Color3.fromRGB(255, 255, 255), alpha: 1 });
 	readonly selectedBlock = new ObservableValue<Block | undefined>(undefined);
 	/** Fired on every eyedropper pick, even when the picked type is already selected — so the browser still
 	 *  navigates to its category (a same-value `selectedBlock` set is deduped and wouldn't). */
 	readonly blockPicked = new ArgsSignal();
 	readonly currentMode = this.parent(new ComponentChild<IController>(true));
-	readonly blockRotation = new ObservableValue<CFrame>(CFrame.identity);
+	readonly blockRotation = new ObservableValue<CFrame>(this.targetPlot.get().plotDirection);
 	readonly blockScale = new ObservableValue<Vector3>(Vector3.one, (v) =>
 		v.Max(new Vector3(1 / 16, 1 / 16, 1 / 16)).Min(new Vector3(8, 8, 8)),
 	);
+	/** Where the block goes on touch, until the next tap on the world */
+	touchTarget: CursorHit | undefined;
 	readonly controller;
 	readonly gui;
 
@@ -1103,6 +1179,7 @@ export class BuildTool extends ToolBase {
 		this.controller = this.parent(new Component());
 		this.controller.onEnable(() => this.currentMode.set(SinglePlaceController.create(this, di)));
 		this.controller.onDisable(() => this.currentMode.set(undefined));
+		this.onDisable(() => (this.touchTarget = undefined));
 
 		this.currentMode.childSet.Connect((mode) => {
 			if (!this.isEnabled() || !this.controller.isEnabled()) return;
@@ -1121,20 +1198,18 @@ export class BuildTool extends ToolBase {
 	placeBlock() {
 		return this.currentMode.get()?.place();
 	}
+	/** With the player's paint setting off, placed blocks keep their model's colors and materials */
+	placesUnpainted() {
+		return !this.di.resolve<PlayerDataStorage>().config.get().interface.buildPaint;
+	}
 	multiPlaceBlock() {
 		if (this.currentMode.get() instanceof MultiPlaceController.Base) {
 			this.placeBlock();
 			return;
 		}
 
-		const current = this.currentMode.get();
-
-		MultiPlaceController.init(
-			this,
-			this.currentMode,
-			this.di,
-			current && "prevTarget" in current ? (current.prevTarget as never) : undefined,
-		);
+		const isTouch = InputController.inputType.get() === "Touch";
+		MultiPlaceController.init(this, this.currentMode, this.di, isTouch ? this.touchTarget : undefined);
 	}
 	rotateBlock(axis: "x" | "y" | "z", inverted = true) {
 		return this.currentMode.get()?.rotate(axis, inverted);
@@ -1165,7 +1240,7 @@ export class BuildTool extends ToolBase {
 		this.selectedColor.set(BlockManager.manager.color.get(model));
 
 		if (!target.IsDescendantOf(this.targetPlot.get().instance)) {
-			this.blockRotation.set(CFrame.identity);
+			this.blockRotation.set(this.targetPlot.get().plotDirection);
 			this.blockScale.set(Vector3.one);
 		} else {
 			this.blockRotation.set(model.GetPivot().Rotation);
@@ -1176,18 +1251,21 @@ export class BuildTool extends ToolBase {
 	getDisplayName(): string {
 		return "Building";
 	}
+	getSelectKeybind(): KeybindDefinition {
+		return buildKeybinds.select;
+	}
 	getImageID(): string {
 		return "rbxassetid://12539295858";
 	}
 
 	protected getTooltips(): readonly Tooltip[] {
 		return [
-			{ keys: [["R"], ["DPadLeft"]], text: "Rotate by Y" },
-			{ keys: [["T"], ["DPadUp"]], text: "Rotate by X" },
-			{ keys: [["Y"], ["DPadRight"]], text: "Rotate by Z" },
+			{ keys: buildKeybinds.rotateY.keys, text: "Rotate by Y" },
+			{ keys: buildKeybinds.rotateX.keys, text: "Rotate by X" },
+			{ keys: buildKeybinds.rotateZ.keys, text: "Rotate by Z" },
 			{ keys: [["LeftControl"]], text: "Disable grid" },
 
-			{ keys: [["ButtonX"]], text: "Place" },
+			{ keys: buildKeybinds.place.keys, text: "Place" },
 			{ keys: [["ButtonB"]], text: "Unequip" },
 			{ keys: [["ButtonSelect"]], text: "Select block" },
 		];

@@ -11,6 +11,7 @@ import { SharedBuilding } from "shared/building/SharedBuilding";
 
 const err = (message: string): ErrorResponse => ({ success: false, message });
 const success: SuccessResponse = { success: true };
+const DESTROYED_PER_FRAME = 32;
 
 /** Building on a plot. */
 @injectable
@@ -20,6 +21,8 @@ export class BuildingPlot extends ReadonlyPlot {
 	readonly deleteOperation = new Operation(this.delete.bind(this));
 	readonly editOperation = new Operation(this.edit.bind(this));
 
+	private released = false;
+
 	private readonly _blockPlaced = new ArgsSignal<[block: BlockModel]>();
 	readonly blockPlaced = this._blockPlaced.asReadonly();
 
@@ -28,6 +31,9 @@ export class BuildingPlot extends ReadonlyPlot {
 
 	private readonly _blockEdited = new ArgsSignal<[req: EditBlockRequest]>();
 	readonly blockEdited = this._blockEdited.asReadonly();
+
+	/** Whether blocks may be moved or scaled past the plot's edge */
+	editPastEdge = false;
 
 	constructor(
 		instance: Folder,
@@ -79,16 +85,24 @@ export class BuildingPlot extends ReadonlyPlot {
 		return this.boundingBox.isBBInside(BB.fromModel(block));
 	}
 
-	unparent(): void {
-		this.instance.Parent = undefined;
+	/** Moves the blocks off the plot and into `parent`; a load still placing blocks stops at its next one */
+	release(parent: Instance): void {
+		this.released = true;
+		this.instance.Parent = parent;
 	}
+	/** Deletes the blocks a few a frame: a big build removed in one step froze every client for several frames. Yields */
 	destroy(): void {
 		BlockConfigStore.dropPlot(this.instance);
+
+		for (const [i, block] of ipairs(this.instance.GetChildren())) {
+			block.Destroy();
+			if (i % DESTROYED_PER_FRAME === 0) task.wait();
+		}
 		this.instance.Destroy();
 	}
 
 	private multiPlace(data: readonly PlaceBlockRequest[]): MultiBuildResponse {
-		const placed: BlockModel[] = [];
+		const uuids: BlockUuid[] = [];
 		for (const block of data) {
 			const placedBlock = this.placeOperation.execute(block);
 			if (!placedBlock.success) {
@@ -96,14 +110,16 @@ export class BuildingPlot extends ReadonlyPlot {
 			}
 
 			if (placedBlock.model) {
-				placed.push(placedBlock.model);
+				uuids.push(BlockManager.manager.uuid.get(placedBlock.model));
 			}
 		}
 
-		return { success: true, models: placed };
+		return { success: true, uuids };
 	}
 
 	private place(data: PlaceBlockRequest): BuildResponse {
+		if (this.released) return { success: false, message: "The plot's owner has left" };
+
 		const block = this.blockList.blocks[data.id];
 		if (!block) {
 			return { success: false, message: `Unknown block id ${data.id}` };
@@ -126,13 +142,15 @@ export class BuildingPlot extends ReadonlyPlot {
 		BlockManager.manager.scale.set(model, data.scale);
 		BlockManager.manager.uuid.set(model, uuid);
 		BlockManager.manager.collidable.set(model, data.collidable);
+		BlockManager.manager.group.set(model, data.group);
 		if (data.collidable === false) {
 			SharedBuilding.recollide(model, false);
 		}
 
 		model.Name = uuid;
 
-		SharedBuilding.paint([model], data.color, data.material, true);
+		if (data.unpainted) SharedBuilding.placeUnpainted(model);
+		else SharedBuilding.paint([model], data.color, data.material, true);
 		model.Parent = this.instance;
 
 		// config store keys off the block's plot ancestor and uuid, so it must be written after parenting
@@ -195,7 +213,7 @@ export class BuildingPlot extends ReadonlyPlot {
 				.withCenter(position ?? instance.GetPivot())
 				.withSize((s) => s.mul(scale ?? BlockManager.manager.scale.get(instance) ?? Vector3.zero));
 
-			if (!this.boundingBox.isBBInside(bb)) {
+			if (!this.editPastEdge && !this.boundingBox.isBBInside(bb)) {
 				return err("Invalid edit");
 			}
 		}
@@ -264,7 +282,11 @@ export class BuildingPlot extends ReadonlyPlot {
 	}
 	updateCustomData(datas: CustomDataUpdateRequest["datas"]): Response {
 		for (const data of datas) {
-			BlockManager.manager.customData.set(data.block, JSON.deserialize(data.sdata));
+			const customData = JSON.deserialize<PlacedBlockData["customData"]>(data.sdata);
+			BlockManager.manager.customData.set(
+				data.block,
+				customData && Objects.size(customData) !== 0 ? customData : undefined,
+			);
 		}
 
 		return success;
@@ -297,6 +319,20 @@ export class BuildingPlot extends ReadonlyPlot {
 				welded: data.welded,
 			});
 			BlockManager.manager.welds.set(thisBlock, welds);
+
+			// the weld runs from whichever block was welded last, so an earlier choice can be stored on the other one
+			const otherBlock = this.tryGetBlock(data.otherUuid);
+			const otherWelds = otherBlock && BlockManager.manager.welds.get(otherBlock);
+			if (!otherBlock || !otherWelds) continue;
+
+			const kept = otherWelds.filter((c) => {
+				return !(
+					c.otherUuid === data.thisUuid &&
+					c.thisPart.sequenceEquals(data.otherPart) &&
+					c.otherPart.sequenceEquals(data.thisPart)
+				);
+			});
+			if (kept.size() !== otherWelds.size()) BlockManager.manager.welds.set(otherBlock, kept);
 		}
 
 		return success;
@@ -306,6 +342,13 @@ export class BuildingPlot extends ReadonlyPlot {
 			const block = this.getBlock(uuid);
 			SharedBuilding.recollide(block, enabled);
 			BlockManager.manager.collidable.set(block, enabled);
+		}
+
+		return success;
+	}
+	regroup(datas: RegroupRequest["datas"]): Response {
+		for (const { uuid, group } of datas) {
+			BlockManager.manager.group.set(this.getBlock(uuid), group);
 		}
 
 		return success;

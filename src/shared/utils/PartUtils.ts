@@ -1,3 +1,4 @@
+import { Workspace } from "@rbxts/services";
 import { TagUtils } from "shared/utils/TagUtils";
 
 export namespace PartUtils {
@@ -43,9 +44,33 @@ export namespace PartUtils {
 
 	export function switchDescendantsTransparency(model: Instance, transparency: number): void {
 		applyToAllDescendantsOfType("BasePart", model, (part) => {
-			if (part.HasTag(TagUtils.allTags.TRANSPARENT_MATERIAL)) return;
+			if (part.HasTag(TagUtils.allTags.TRANSPARENT_MATERIAL)) {
+				scaleOwnTransparency(part, 1 - transparency);
+				return;
+			}
+
 			part.Transparency = transparency;
 		});
+	}
+
+	const ownTransparencyName = "OwnTransparency";
+	/** Makes a part that has its own transparency more see-through by the paint's alpha; alpha 1 gives its own back */
+	function scaleOwnTransparency(part: BasePart, alpha: number): void {
+		const stored = part.GetAttribute(ownTransparencyName);
+		const own = typeIs(stored, "number") ? stored : part.Transparency;
+		if (own >= 1) return;
+
+		part.SetAttribute(ownTransparencyName, alpha < 1 ? own : undefined);
+		part.Transparency = 1 - (1 - own) * alpha;
+	}
+
+	/** Moves all the parts by the same world-space offset and turn, in one engine call */
+	export function bulkMove(parts: BasePart[], move: CFrame): void {
+		Workspace.BulkMoveTo(
+			parts,
+			parts.map((p) => move.mul(p.CFrame)),
+			Enum.BulkMoveMode.FireCFrameChanged,
+		);
 	}
 
 	const velocityPinName = "deleted";

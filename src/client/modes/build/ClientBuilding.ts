@@ -1,4 +1,6 @@
 import { LoadingController } from "client/controller/LoadingController";
+import { openBlockGroup } from "client/CursorService";
+import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { JSON } from "engine/shared/fixes/Json";
 import { Operation } from "engine/shared/Operation";
 import { BlockConfigStore } from "shared/building/BlockConfigStore";
@@ -6,6 +8,7 @@ import { BlockManager } from "shared/building/BlockManager";
 import { SharedBuilding } from "shared/building/SharedBuilding";
 import { Color4 } from "shared/Color4";
 import type { ActionController } from "client/modes/build/ActionController";
+import type { GameMaterialId } from "engine/shared/data/Materials";
 import type { PlacedBlockConfig } from "shared/blockLogic/BlockConfig";
 import type { BlockLogicTypes } from "shared/blockLogic/BlockLogicTypes";
 import type { SharedPlot } from "shared/building/SharedPlot";
@@ -38,9 +41,9 @@ export namespace ClientBuildingTypes {
 	export type PaintBlocksArgs = {
 		readonly plot: SharedPlot;
 		readonly blocks: readonly BlockModel[] | "all";
-		readonly material: Enum.Material | undefined;
+		readonly material: GameMaterialId | undefined;
 		readonly color: Color4 | undefined;
-		readonly original?: ReadonlyMap<BlockModel, { readonly material: Enum.Material; readonly color: Color4 }>;
+		readonly original?: ReadonlyMap<BlockModel, { readonly material: GameMaterialId; readonly color: Color4 }>;
 	};
 
 	export type UpdateConfigArgs = {
@@ -96,13 +99,30 @@ export namespace ClientBuildingTypes {
 			readonly enabled: boolean;
 		}[];
 	};
+
+	export type RegroupArgs = {
+		readonly plot: SharedPlot;
+		readonly blocks: readonly BlockModel[];
+		/** The new group, or a function from each block's group to its new one */
+		readonly group: string | undefined | ((group: string | undefined) => string | undefined);
+		/** The undo entry's name, when the group is a function */
+		readonly description?: string;
+	};
 }
 
 /** Methods to send building requests to the server, with undo/redo support. No validation is performed. */
 @injectable
 export class ClientBuilding {
-	readonly placeOperation = new Operation(this.placeBlocks.bind(this));
-	readonly deleteOperation = new Operation(this.deleteBlocks.bind(this));
+	private readonly _pendingBlocks = new ObservableValue(0);
+	/** Placements and deletions the server has not finished, until which the plot's blocks and configs do not match */
+	readonly pendingBlocks = this._pendingBlocks.asReadonly();
+
+	readonly placeOperation = new Operation((args: ClientBuildingTypes.PlaceBlocksArgs) =>
+		this.whilePending(() => this.placeBlocks(args)),
+	);
+	readonly deleteOperation = new Operation((args: ClientBuildingTypes.DeleteBlocksArgs) =>
+		this.whilePending(() => this.deleteBlocks(args)),
+	);
 	readonly editOperation = new Operation(this.editBlocks.bind(this));
 	readonly paintOperation = new Operation(this.paintBlocks.bind(this));
 	readonly updateConfigOperation = new Operation(this.updateConfig.bind(this));
@@ -111,6 +131,7 @@ export class ClientBuilding {
 	readonly logicDisconnectOperation = new Operation(this.logicDisconnect.bind(this));
 	readonly weldOperation = new Operation(this.weld.bind(this));
 	readonly recollideOperation = new Operation(this.recollide.bind(this));
+	readonly regroupOperation = new Operation(this.regroup.bind(this));
 
 	private readonly building;
 
@@ -121,7 +142,36 @@ export class ClientBuilding {
 		this.building = remotes.building;
 	}
 
-	placeBlocks({ plot, blocks }: ClientBuildingTypes.PlaceBlocksArgs) {
+	private whilePending<T>(func: () => T): T {
+		this._pendingBlocks.set(this._pendingBlocks.get() + 1);
+		try {
+			return func();
+		} finally {
+			this._pendingBlocks.set(this._pendingBlocks.get() - 1);
+		}
+	}
+
+	/** Places the blocks, waits for them to arrive and caches their configs, which do not replicate */
+	private place(
+		plot: SharedPlot,
+		blocks: readonly PlaceBlockRequest[],
+	): Response<{ readonly uuids: readonly BlockUuid[]; readonly models: readonly BlockModel[] }> {
+		const response = this.building.placeBlocks.send({ plot: plot.instance, blocks });
+		if (!response.success) return response;
+
+		const models = plot.waitForBlocks(response.uuids);
+		const configs = new Map(response.uuids.map((uuid, i) => [uuid, blocks[i].config] as const));
+		for (const model of models) {
+			const config = configs.get(BlockManager.manager.uuid.get(model));
+			if (config !== undefined) BlockManager.manager.config.set(model, config);
+		}
+
+		return { success: true, uuids: response.uuids, models };
+	}
+
+	placeBlocks({ plot, blocks: requested }: ClientBuildingTypes.PlaceBlocksArgs) {
+		const group = openBlockGroup.get();
+		const blocks = group === undefined ? requested : requested.map((b) => ({ ...b, group }));
 		let placed: readonly BlockUuid[];
 		const result = this.actionController.execute(
 			"Place blocks",
@@ -140,18 +190,10 @@ export class ClientBuilding {
 			},
 			() => {
 				const execute = () => {
-					const response = this.building.placeBlocks.send({ plot: plot.instance, blocks });
-					if (response.success) {
-						placed = response.models.map(BlockManager.manager.uuid.get);
-
-						// config does not replicate on the model — cache what we placed for our own client
-						for (let i = 0; i < response.models.size(); i++) {
-							const config = blocks[i].config;
-							if (config !== undefined) {
-								BlockManager.manager.config.set(response.models[i], config);
-							}
-						}
-					}
+					// a redo places under the first placement's uuids, which later steps in the history refer to
+					const request = placed !== undefined ? blocks.map((b, i) => ({ ...b, uuid: placed[i] })) : blocks;
+					const response = this.place(plot, request);
+					if (response.success) placed = response.uuids;
 
 					return response;
 				};
@@ -165,7 +207,7 @@ export class ClientBuilding {
 
 		if (result.success) {
 			for (const model of result.models) {
-				while (!model.PrimaryPart) {
+				while (!model.PrimaryPart && model.Parent) {
 					task.wait();
 				}
 			}
@@ -203,18 +245,15 @@ export class ClientBuilding {
 			}
 		}
 
-		const undo: PlaceBlocksRequest = {
-			plot: plot.instance,
-			blocks: (_blocks === "all" ? plot.getBlocks() : _blocks).map((block): PlaceBlockRequest => {
-				const data = BlockManager.getBlockDataByBlockModel(block);
+		const undo = (_blocks === "all" ? plot.getBlocks() : _blocks).map((block): PlaceBlockRequest => {
+			const data = BlockManager.getBlockDataByBlockModel(block);
 
-				return {
-					...data,
-					location: block.GetPivot(),
-					["instance" as never]: undefined,
-				};
-			}),
-		};
+			return {
+				...data,
+				location: block.GetPivot(),
+				["instance" as never]: undefined,
+			};
+		});
 
 		const getBlocks = (): readonly BlockModel[] | "all" =>
 			uuids === "all" ? ("all" as const) : uuids.map((uuid) => plot.getBlock(uuid));
@@ -232,17 +271,9 @@ export class ClientBuilding {
 			uuids === "all" ? "Clear plot" : "Remove blocks",
 			() => {
 				const execute = (): Response => {
-					const response = this.building.placeBlocks.send(undo);
+					const response = this.place(plot, undo);
 					if (!response.success) {
 						return response;
-					}
-
-					// config does not replicate on the models — re-seed the cache with what we restored
-					for (let i = 0; i < response.models.size(); i++) {
-						const config = undo.blocks[i].config;
-						if (config !== undefined) {
-							BlockManager.manager.config.set(response.models[i], config);
-						}
 					}
 
 					for (const connection of connectedByLogic) {
@@ -380,7 +411,7 @@ export class ClientBuilding {
 		const result = this.actionController.execute(
 			"Paint blocks",
 			() => {
-				const grouped = new Map<Enum.Material, Map<string, BlockUuid[]>>();
+				const grouped = new Map<GameMaterialId, Map<string, BlockUuid[]>>();
 				for (const [uuid, { material, color }] of origData) {
 					grouped
 						.getOrSet(material, () => new Map())
@@ -421,7 +452,13 @@ export class ClientBuilding {
 	}
 
 	updateCustomData({ plot, datas: _datas }: ClientBuildingTypes.UpdateCustomDataArgs) {
-		const newConfigs = asObject(_datas.mapToMap((c) => $tuple(BlockManager.manager.uuid.get(c.block), c.data)));
+		// {} rather than nothing: a table cannot hold the key of a missing value
+		const newDatas = asObject(_datas.mapToMap((c) => $tuple(BlockManager.manager.uuid.get(c.block), c.data ?? {})));
+		const origDatas = asObject(
+			_datas.mapToMap((c) =>
+				$tuple(BlockManager.manager.uuid.get(c.block), BlockManager.manager.customData.get(c.block) ?? {}),
+			),
+		);
 
 		const getBlocks = (
 			data: Record<BlockUuid, PlacedBlockData["customData"]>,
@@ -429,10 +466,13 @@ export class ClientBuilding {
 			return asMap(data).map((k, v) => ({ block: plot.getBlock(k), sdata: JSON.serialize(v) }));
 		};
 
-		this.building.updateCustomData.send({
-			plot: plot.instance,
-			datas: getBlocks(newConfigs),
-		});
+		const send = (data: Record<BlockUuid, PlacedBlockData["customData"]>) =>
+			this.building.updateCustomData.send({ plot: plot.instance, datas: getBlocks(data) });
+		return this.actionController.execute(
+			"Update block data",
+			() => send(origDatas),
+			() => send(newDatas),
+		);
 	}
 
 	updateConfig({ plot, configs: _configs }: ClientBuildingTypes.UpdateConfigArgs) {
@@ -552,8 +592,20 @@ export class ClientBuilding {
 
 	logicDisconnect({ plot, inputBlock: _inputBlock, inputConnection }: ClientBuildingTypes.LogicDisconnectArgs) {
 		const inputBlock = BlockManager.manager.uuid.get(_inputBlock);
-		const output = BlockManager.manager.config.get(_inputBlock)![inputConnection]
-			.config as BlockLogicTypes.WireValue;
+		const disconnect = () => {
+			const response = this.building.logicDisconnect.send({
+				plot: plot.instance,
+				inputBlock: plot.getBlock(inputBlock),
+				inputConnection,
+			});
+			if (response.success) BlockManager.manager.config.set(plot.getBlock(inputBlock), response.config);
+			return response;
+		};
+
+		// with no wire in this client's copy of the config, undo has nothing to reconnect
+		const current = BlockManager.manager.config.get(_inputBlock)?.[inputConnection];
+		if (current?.type !== "wire") return disconnect();
+		const output = current.config as BlockLogicTypes.WireValue;
 
 		return this.actionController.execute(
 			"Disconnect logic",
@@ -568,15 +620,7 @@ export class ClientBuilding {
 				if (response.success) BlockManager.manager.config.set(plot.getBlock(inputBlock), response.config);
 				return response;
 			},
-			() => {
-				const response = this.building.logicDisconnect.send({
-					plot: plot.instance,
-					inputBlock: plot.getBlock(inputBlock),
-					inputConnection,
-				});
-				if (response.success) BlockManager.manager.config.set(plot.getBlock(inputBlock), response.config);
-				return response;
-			},
+			disconnect,
 		);
 	}
 
@@ -599,17 +643,38 @@ export class ClientBuilding {
 	}
 
 	recollide({ plot, datas }: ClientBuildingTypes.RecollideArgs) {
+		// the attribute is only written by the server's recollide, so it still holds each block's state from before
+		const previous = datas.map((c) => ({
+			uuid: c.uuid,
+			enabled: BlockManager.manager.collidable.get(plot.getBlock(c.uuid)) ?? true,
+		}));
+
 		return this.actionController.execute(
 			"Toggle collisions",
 			() => {
-				return this.building.recollide.send({
-					plot: plot.instance,
-					datas: datas.map((c) => ({ ...c, enabled: !c.enabled })),
-				});
+				return this.building.recollide.send({ plot: plot.instance, datas: previous });
 			},
 			() => {
 				return this.building.recollide.send({ plot: plot.instance, datas });
 			},
 		);
+	}
+
+	regroup({ plot, blocks, group, description }: ClientBuildingTypes.RegroupArgs) {
+		const uuids = blocks.map((b) => BlockManager.manager.uuid.get(b));
+		const previous = blocks.map((b, i) => ({ uuid: uuids[i], group: BlockManager.manager.group.get(b) }));
+		const datas = previous.map(({ uuid, group: from }) => ({
+			uuid,
+			group: typeIs(group, "function") ? group(from) : group,
+		}));
+
+		const result = this.actionController.execute(
+			description ?? (group === undefined ? "Ungroup blocks" : `Group blocks as ${group}`),
+			() => this.building.regroup.send({ plot: plot.instance, datas: previous }),
+			() => this.building.regroup.send({ plot: plot.instance, datas }),
+		);
+		plot.changed.Fire();
+
+		return result;
 	}
 }

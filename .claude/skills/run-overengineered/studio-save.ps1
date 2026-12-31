@@ -22,12 +22,18 @@ public static class Focus {
 }
 "@
 
-$studio = Get-Process RobloxStudioBeta -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+# the edit window, by its title: a Server & Clients session adds windows titled "Server" and "Place1"
+$studio = Get-Process RobloxStudioBeta -ErrorAction SilentlyContinue |
+	Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*.rbxl - Roblox Studio" } |
+	Select-Object -First 1
 if ($null -eq $studio) { Write-Output "no Studio window"; exit 2 }
 $window = $studio.MainWindowHandle
 
 # the Alt+Tab switch: SetForegroundWindow is refused to a process without the focus (the foreground lock), and the
 # Alt-tap, AttachThreadInput and minimise-restore tricks were refused too with VS Code in front
+. "$PSScriptRoot/warn-beep.ps1"
+Invoke-WarnBeep
+
 if ([Focus]::IsIconic($window)) { [void][Focus]::ShowWindow($window, 9) }
 [Focus]::SwitchToThisWindow($window, $true)
 Start-Sleep -Milliseconds 400

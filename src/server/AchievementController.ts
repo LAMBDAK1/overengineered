@@ -1,21 +1,28 @@
+import { Players } from "@rbxts/services";
 import { HostedService } from "engine/shared/di/HostedService";
+import { Achievement } from "server/Achievement";
 import { allAchievements } from "server/AchievementList";
 import { mergeAchievements } from "server/AchievementMerge";
-import { isNotAdmin_AutoBanned } from "server/BanAdminExploiter";
+import { AdminCommands, isNotAdmin_AutoBanned } from "server/BanAdminExploiter";
 import { CustomRemotes, playerLoadedOnce } from "shared/Remotes";
-import type { Achievement } from "server/Achievement";
+import type { AchievementClass } from "server/Achievement";
 import type { Achievements } from "server/AchievementMerge";
 import type { ServerPlayersController } from "server/ServerPlayersController";
 import type { AchievementData } from "shared/AchievementData";
 
+const SAMPLE_INTERVAL = 0.2; // seconds
+
 const init = (list: AchievementList, player: Player, data: { readonly [x: string]: AchievementData } | undefined) => {
 	$log(`[ach] init start for ${player.Name}`);
-	const instanced = allAchievements.map((ach) => {
-		const instance = list.add(ach);
-		instance.setData(data?.[instance.info.id]);
+	const instanced = allAchievements
+		.filter(([, ach]) => (ach as AchievementClass).available?.() !== false)
+		.map(([id, ach]) => {
+			const instance = list.add<Achievement>(ach as AchievementClass);
+			if (instance.info.id !== id) $err(`Achievement ${instance.info.id} is registered as ${id}`);
+			instance.setData(data?.[instance.info.id]);
 
-		return instance;
-	});
+			return instance;
+		});
 	$log(`[ach] instanced ${instanced.size()}/${allAchievements.size()} for ${player.Name}`);
 	const adata = asObject(list.list.mapToMap((k, v) => $tuple(k, v.info)));
 	CustomRemotes.achievements.loaded.send(player, {
@@ -23,12 +30,15 @@ const init = (list: AchievementList, player: Player, data: { readonly [x: string
 		data: adata,
 	});
 	$log(`[ach] sent loaded to ${player.Name}`);
-	for (const v of instanced) list.parent(v);
-
 	return adata;
 };
 
-type Session = { readonly current: () => Achievements; readonly rebuild: (data: Achievements) => void };
+type Session = {
+	readonly current: () => Achievements;
+	readonly rebuild: (data: Achievements) => void;
+	readonly get: (id: string) => Achievement | undefined;
+	readonly start: () => void;
+};
 
 @injectable
 class AchievementList extends HostedService {
@@ -47,14 +57,34 @@ class AchievementList extends HostedService {
 		return instance;
 	}
 
+	private started = false;
+	/** Until this is called the achievements hold their saved data and register nothing */
+	start(): void {
+		if (this.started) return;
+		this.started = true;
+		for (const [, achievement] of this.list) this.parent(achievement);
+	}
+
 	disable(): void {}
 }
 
 @injectable
 export class AchievementController extends HostedService {
 	private readonly sessions = new Map<number, Session>();
+	/** Players in the update cutscene, which flies their character round the map */
+	private readonly inCutscene = new Set<Player>();
 
-	constructor(@inject serverPlayersController: ServerPlayersController) {
+	/** From the live session, as the database is written once a minute; the build of a joining player loads before it */
+	completed(userId: number, achievementId: string): boolean {
+		const session = this.sessions.get(userId);
+		if (!session) {
+			return this.serverPlayersController.players.get(userId).achievements?.[achievementId]?.completed === true;
+		}
+
+		return session.get(achievementId)?.getData()?.completed === true;
+	}
+
+	constructor(@inject private readonly serverPlayersController: ServerPlayersController) {
 		super();
 
 		serverPlayersController.players.addRecoveryRebuilder((userId, row) => {
@@ -68,12 +98,34 @@ export class AchievementController extends HostedService {
 			return { achievements };
 		});
 
+		this.event.loop(SAMPLE_INTERVAL, (delta) => Achievement.sampled.Fire(delta));
+
+		this.event.subscribeRegistration(() =>
+			AdminCommands.register("grantAchievement", (invoker, { plrID, achievementId }) => {
+				const result = this.complete(plrID, achievementId);
+				if (result === "absent") return { success: false, message: `${plrID} is not on this server` };
+				if (result === "unknown") return { success: false, message: `Unknown achievement ${achievementId}` };
+				return { success: true };
+			}),
+		);
+
 		this.event.subscribe(CustomRemotes.achievements.update.sent, (player, data) => {
 			for (const [id, v] of pairs(data)) {
 				if (!v.completed) continue;
 				CustomRemotes.achievements.ahievementUnlock.send("everyone", { player, id });
 			}
 		});
+
+		this.event.subscribe(CustomRemotes.cutscenePlaying.invoked, (player, playing) => {
+			if (playing === true) {
+				this.inCutscene.add(player);
+				return;
+			}
+
+			this.inCutscene.delete(player);
+			this.sessions.get(player.UserId)?.start();
+		});
+		this.event.subscribe(Players.PlayerRemoving, (player) => this.inCutscene.delete(player));
 
 		this.event.subscribe(playerLoadedOnce, (player) => {
 			$log(`[ach] playerLoaded fired for ${player.Name} (${player.UserId})`);
@@ -89,6 +141,7 @@ export class AchievementController extends HostedService {
 				const database = serverPlayersController.players;
 				const achdata = database.get(player.UserId).achievements;
 				init(list, controller.player, achdata);
+				if (!this.inCutscene.has(player)) list.start();
 
 				this.sessions.set(player.UserId, {
 					current: () => {
@@ -105,7 +158,10 @@ export class AchievementController extends HostedService {
 						list.destroy();
 						list = controller.parent(new AchievementList(controller.player));
 						init(list, controller.player, data);
+						if (!this.inCutscene.has(player)) list.start();
 					},
+					get: (id) => list.list.get(id),
+					start: () => list.start(),
 				});
 				controller.onDestroy(() => this.sessions.delete(player.UserId));
 
@@ -170,5 +226,17 @@ export class AchievementController extends HostedService {
 				});
 			});
 		});
+	}
+
+	/** Completes achievement `id` for a player in this server: "absent" when they are not here or not loaded yet */
+	complete(userId: number, id: string): "done" | "absent" | "unknown" {
+		const session = this.sessions.get(userId);
+		if (!session) return "absent";
+
+		const achievement = session.get(id);
+		if (!achievement) return "unknown";
+
+		achievement.set({ completed: true });
+		return "done";
 	}
 }

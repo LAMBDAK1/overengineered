@@ -93,6 +93,8 @@ export namespace BlockLogicTypes {
 			readonly mode: NumberControlModes;
 		};
 	};
+	export type ConfigSequenceShape = "range" | "curve";
+
 	export type Number = BCPrimitive<number> & {
 		readonly control?: NumberControl;
 		readonly clamp?: {
@@ -101,11 +103,24 @@ export namespace BlockLogicTypes {
 			readonly max: number;
 			readonly step?: number;
 		};
+		readonly sequence?: ConfigSequenceShape;
+		/** As on {@link String} */
+		readonly imageId?: boolean;
 	};
-	export type String = BCPrimitive<string>;
+	export type String = BCPrimitive<string> & {
+		/** The value names an image: a decal id or a link entered in the config tool is replaced by its image's id */
+		readonly imageId?: boolean;
+		/** Text longer than a text box holds can be entered, in parts */
+		readonly unlimited?: boolean;
+	};
 	export type Key = BCPrimitive<string>;
-	export type Vec3 = BCPrimitive<Vector3>;
-	export type Color = BCPrimitive<Color3>;
+	export type Vec3 = BCPrimitive<Vector3> & {
+		/** Config only: the input holds a list of Vector3 edited as rows, never a wire. Its `config` is that list. */
+		readonly list?: boolean;
+	};
+	export type Color = BCPrimitive<Color3> & {
+		readonly sequence?: ConfigSequenceShape;
+	};
 	export type Byte = BCPrimitive<number>;
 	export type ByteArray = BCPrimitive<readonly number[]> & {
 		readonly lengthLimit: number;
@@ -141,14 +156,26 @@ export namespace BlockLogicTypes {
 	export type Sound = BCPrimitive<SoundValue>;
 
 	//
-	export type ParticleValue = {
+	/** Set by the Particle Flipbook block, which adds them to the particle it passes on */
+	export type ParticleFlipbookValue = {
 		readonly flipbookLayout?: string;
+		readonly flipbookMode?: string;
+		readonly flipbookFramerate?: number | NumberSequence;
+		readonly flipbookStartRandom?: boolean;
+	};
+	export type ParticleValue = ParticleFlipbookValue & {
 		readonly particleID: string;
+
+		readonly lightEmission?: number;
+		readonly lightInfluence?: number;
+		readonly zOffset?: number;
+		readonly shapePartial?: number;
+		readonly windAffectsDrag?: boolean;
 
 		readonly acceleration?: Vector3;
 		readonly spreadAngle?: Vector3;
 
-		readonly color?: Color3;
+		readonly color?: Color3 | ColorSequence;
 
 		readonly shape?: Enum.ParticleEmitterShape;
 		readonly shapeStyle?: Enum.ParticleEmitterShapeStyle;
@@ -157,17 +184,17 @@ export namespace BlockLogicTypes {
 
 		readonly velocityInheritance?: number;
 		readonly lockedToPart?: boolean;
-		readonly rotationSpeed?: number;
-		readonly transparency?: number;
+		readonly rotationSpeed?: number | NumberSequence;
+		readonly transparency?: number | NumberSequence;
 		readonly orientation?: number;
 		readonly brightness?: number;
 		readonly timeScale?: number;
-		readonly rotation?: number;
-		readonly lifetime?: number;
-		readonly squash?: number;
-		readonly speed?: number;
+		readonly rotation?: number | NumberSequence;
+		readonly lifetime?: number | NumberSequence;
+		readonly squash?: number | NumberSequence;
+		readonly speed?: number | NumberSequence;
 		readonly rate?: number;
-		readonly size?: number;
+		readonly size?: number | NumberSequence;
 		readonly drag?: number;
 	};
 

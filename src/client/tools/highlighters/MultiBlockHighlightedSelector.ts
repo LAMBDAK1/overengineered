@@ -1,3 +1,4 @@
+import { isOutOfReach } from "client/CursorService";
 import { BlockSelect } from "client/tools/highlighters/BlockSelect";
 import { MultiBlockSelector } from "client/tools/highlighters/MultiBlockSelector";
 import { InputController } from "engine/client/InputController";
@@ -34,7 +35,12 @@ export class MultiBlockHighlightedSelector extends Component {
 	}
 
 	selectPlot() {
-		this.selected.add(...this.plot.get().getBlocks());
+		this.selected.add(
+			...this.plot
+				.get()
+				.getBlocks()
+				.filter((block) => !isOutOfReach(block)),
+		);
 	}
 	deselectAll() {
 		this.selected.clear();

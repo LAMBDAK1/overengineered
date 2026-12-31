@@ -58,6 +58,7 @@ them for you.
 - **`0` and `""` are truthy in Luau.** Only `false` and `nil`/`undefined` are falsy, and the `lua-truthiness` ESLint rule that would catch this is disabled in this project.
 - **Comparing a `LuaTuple` without destructuring is a dead branch.** It compiles to a fresh table compared to nil — constant `false`, no crash, and the lint rule does not report comparisons.
 - **A function returning `LuaTuple<T> | undefined` has dead guards.** Assigning the result packs it, so `undefined` arrives as an empty table.
+- **The project's own array macros pass a 1-based index.** `all`, `any`, `count`, `flatmap`, `mapToMap`, `groupBy` and their kin hand the callback Lua's `ipairs` index, so `xs.all((x, i) => ys[i] === x)` is off by one; the built-in `map`/`filter`/`find`/`forEach` are 0-based. `npm run check` flags it.
 - **A compiled namespace method needs `:`, not `.`.** `t.typeCheck(5, t.number)` returns `false` because `5` binds to `self` — a wrong answer rather than an error.
 - **Never name a variable after a Luau global** (`pairs`, `select`, `table`, `time`, `Enum`, `game`, …). TypeScript does not know they exist; `type` fails only once `rbxtsc` emits.
 - **The hoist at the top of a `.propmacro.ts` is not dead code.** Removing, reordering, or writing above it breaks how the transformer emits the module.
@@ -66,7 +67,29 @@ them for you.
 - **A compile error anywhere stops `out/` updating everywhere.** The watcher reports it only in its terminal, so
   every test and Studio sync silently runs old code. `wait-for-out.js` and `dev-errors.js` (the `verify` skill, which
   reads `.dev.log`) show it; never run `rbxtsc` yourself.
-- **`WRITETOKEN` in `.env` is a live write path to production**, and a Studio session autosaves and snapshots on exit — it writes with nobody pressing Save.
+- **Every yield is a point where other code runs, and remote handlers run concurrently.** HTTP, DataStore calls,
+  `task.wait`, and `BuildingPlot` place/delete (which wait between blocks) all yield. While a server handler is yielded,
+  the same player's other requests, the autosave and drain loops, and the other `BindToClose` functions can run, and
+  nothing serializes them per player. A read-check-write that spans a yield has to hold a `KeyedLock`
+  (`engine/shared/fixes/Lock.ts`, not re-entrant) or re-check after the yield. An "in progress" flag must be set before
+  the first yield and cleared in `finally`. The client often updates its own state before the server answers (a new slot
+  is listed immediately), so the server receives requests for things it has not recorded yet. Make the flaw happen
+  in a closed test before fixing it.
+- **A template sound played directly is silent.** The client empties the `SoundId` of every block template and
+  effect sound until first use, so a Sound in the data model does not hold audio nobody has heard. Play one only
+  through `Sound.cloneRouted` or `Sound.load` (`shared/Sound.ts`), never preload sounds, and never take a lifetime
+  from `TimeLength` before `IsLoaded`: it reads 0, and `Debris.AddItem(sound, 0)` removes the sound unheard.
+- **A destroyed instance keeps a callback assigned to it.** `Destroy` disconnects `Connect`ed signals but leaves
+  `OnServerInvoke` set, so the closure and everything it reaches stay in memory for the life of the server — measured
+  in Studio: still held after 20 s of forced GC, freed in 0.15 s once cleared. `OnInvoke` and `OnClientInvoke` are
+  callback properties of the same kind and assumed to behave alike (not measured). Clear it on `Destroying`, as
+  `C2S2CRemoteFunction` does. Leaving this out held every departed player's controllers, plot and welder on live
+  servers (362 `Player` objects on a 7-player server) until they crashed at ~6 GB.
+- **A long loop without breaks can freeze the user's PC.** Split any long loop, in Studio or in a local script, into
+  batches that pause and free their memory, cap it, and check the free memory first: "Long loops" in
+  [STUDIO_MCP.md](docs/claude/STUDIO_MCP.md).
+- **Ignore whether `WRITETOKEN` is set.** Its presence is no reason to pause, ask, or avoid a playtest — placing
+  blocks, configuring, riding and loading slots in Studio all go ahead as normal.
 
 ## Writing code here
 
@@ -95,14 +118,15 @@ costs a silent bug, so err toward opening it.
 | [SAVE_DATA.md](docs/claude/SAVE_DATA.md) | **anything persisted or loaded** — slot blocks, player settings, serializers, schema or version changes, db/DataStore routing, the `.env`/`.studioconfig.json` keys |
 | [UTILITY_APIS.md](docs/claude/UTILITY_APIS.md) | **before writing any function or type helper at all.** The first place to look — most already exist, often under a name you would not guess. The propmacro index and every shared namespace |
 | [LUAU_GOTCHAS.md](docs/claude/LUAU_GOTCHAS.md) | **any TypeScript you write in this repo** — the full form of the Luau tripwires above, plus iteration patterns, compiler macros and `RunService` signal names |
-| [PERFORMANCE.md](docs/claude/PERFORMANCE.md) | **anything that is not one-shot code** — per-tick, per-frame, loops, or work that repeats at all. Allocation, closure capture, instance-property cost, change-gated rendering |
+| [PERFORMANCE.md](docs/claude/PERFORMANCE.md) | **anything that is not one-shot code** — per-tick, per-frame, loops, or work that repeats at all — **and anything required, created or loaded at startup, or any Sound**. Allocation, closure capture, instance-property cost, change-gated rendering, server work that belongs on the client, memory held for the session, deferred sounds |
 | [GUI_AND_INPUT.md](docs/claude/GUI_AND_INPUT.md) | **any GUI or input work at all** — keybinds, touch buttons, settings rows, block config controls, and what to leave alone unless the pattern is already established |
 | [BUILD_AND_TOOLING.md](docs/claude/BUILD_AND_TOOLING.md) | **before running or verifying anything**, and whenever a question about behaviour could be settled by executing it instead of reasoning about it. Checks, Studio tests, headless game code, the Rojo mapping |
 | [CODE_STYLE.md](docs/claude/CODE_STYLE.md) | **any code you write** — the per-construct conventions and the reasoning behind the rules above |
+| [SUBAGENTS.md](docs/claude/SUBAGENTS.md) | **delegating any review, audit or wide search to a subagent** — briefing it without your conclusions, scoping it, and confirming what comes back before acting on it |
 | [STUDIO_MCP.md](docs/claude/STUDIO_MCP.md) | **anything run in a live Studio** — playtests, Server & Clients tests, `scripts/studio-mcp.js`, computer use, and what to check before pressing Play |
 
-Per-system notes also live in `docs/` — `GRAPHING_TOOL.md`, `BLOCK_1XN_DEPRECATION.md`, `MATERIALS.md`,
-`KEYBINDING.md`, `TERRAIN_OPTIMIZATION.md`, `BLOCK_LOGIC_PERFORMANCE.md` and others. They are documentation only; nothing there is read by the
+Per-system notes also live in `docs/` — `GRAPHING_TOOL.md`, `COLLISION_BAKING.md` (road and terrain collision), `BLOCK_1XN_DEPRECATION.md`, `CUSTOM_MATERIALS_PLAN.md`,
+`TERRAIN_OPTIMIZATION.md`, `BLOCK_LOGIC_PERFORMANCE.md` and others. They are documentation only; nothing there is read by the
 build. Read the relevant one before working on that system.
 
 ## Commands

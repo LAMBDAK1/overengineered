@@ -19,19 +19,102 @@ node scripts/studio-mcp.js studios                     # every window and what i
 node scripts/studio-mcp.js luau server  < probe.luau   # Luau from stdin or a file; every return value printed, one per line
 node scripts/studio-mcp.js luau client:Player1 file.luau
 node scripts/studio-mcp.js console server               # console output of that window
-node scripts/studio-mcp.js play | stop                  # solo playtest in the edit window
+node scripts/studio-mcp.js play [--placeholder] | stop [target]  # solo playtest in the edit window, as an agent session
+node scripts/studio-mcp.js pull <target> Workspace.Model local/map/Model.rbxm  # an instance of a window, to a model file
+node scripts/studio-mcp.js agent <command> ['<json>']   # the game's server half (below)
+node scripts/studio-mcp.js client <command> ['<json>'] [client target]  # its client half
+node scripts/studio-mcp.js plan <plan.json> [--out results.json]
 node scripts/studio-mcp.js tool <name> '<json>' [target]
 ```
 
-- Targets are roles, not ids: `edit`, `server`, `client`, `client:<PlayerName>`. Window ids change with every
-  playtest and every Studio restart, so never reuse one from an earlier run.
+- Targets are roles, not ids: `edit`, `edit:<window name>`, `server`, `client`, `client:<PlayerName>`. Window ids
+  change with every playtest and every Studio restart, so never reuse one from an earlier run. With two edit windows
+  open, `edit` is ambiguous: name the window (`play edit:newmap.rbxl`). A named window is that window while it plays
+  too, so the same target works for `stop`, `agent` and `client`.
+- **A map in progress stays local.** `lune run newmap <window id>` pulls the window the map is built in into
+  `newmap.rbxl` and serializes it into `local/map/` (ignored), as `place.rbxl` is into `game/`; open it and
+  `play edit:newmap.rbxl`. A map's place alone does not load
+  the game: it waits on `Plots`, `Obstacles.Spawn.VehiclePlot`, `Map.Permanent.Base`, `Map.Unloadables`, `Triggers`,
+  `Atmosphere` and `Assets` in Workspace and the models in ReplicatedStorage, which only `place.rbxl` holds.
+- `play --placeholder` runs the solo playtest on placeholder saves: no real save is loaded and nothing is written
+  upstream. It refuses a published place, and stops the playtest if the game's server does not confirm the switch.
+  Test accounts of `servers start` never have real saves, so it takes no such flag.
 - A solo playtest is one window that answers as edit, server and client at once.
 - `luau` packs every return value into JSON (a raw `execute_luau` returns only the first); Instances and datatypes come
   back through `tostring`, arrays as lists. A Luau error prints `ERROR: <message>` and exits 1.
 - Keep scripts in files in the scratchpad and fill parameters with `sed` (`%UUID%` → value) rather than escaping Luau
   into shell strings.
-- Do not use operators-ts's `studio-mcp.js play`/`scenario`: they stamp an `AgentSession` value into the edit copy of
-  Workspace, which is meaningless here.
+- Don't run operators-ts's own `studio-mcp.js` against this place: this repo's script is the one that matches its
+  agent halves.
+
+## Agent sessions: the game's own commands
+
+Modelled on operators-ts. `AgentMode` (`src/shared/debug/AgentMode.ts`) is `RunService.IsStudio()`: every Studio
+session, the owner's own playtests included, registers the commands below, and a live server never does. They only
+answer when called. What would run on its own, the server's remote-traffic and stats sampling and the output log
+behind `log` and `traffic`, starts only in `AgentRecording`: a session `play` started. `play` stamps `AgentSession`
+with `os.time()` on the edit copy of Workspace just before the playtest starts and `stop` removes it; a stamp counts
+while under two minutes old. `lune/structure.json` strips the attribute on save so it never reaches `game/`. In a
+playtest started any other way, `log` answers that nothing was recorded and `traffic` refuses.
+
+In every Studio session the game registers two halves that run named commands in the game's own VM, with its real
+services. Each is a sandboxed folder holding a `BindableFunction` `Call` (`src/shared/debug/AgentCalls.ts`): the
+console's thread lacks some capabilities and may only invoke what sits in a sandboxed container. Reach for them before
+writing a temporary `zz` LocalScript.
+
+| Half | Where | Commands |
+|---|---|---|
+| server, `AgentCommands` (`src/server/test/`) | `ServerStorage.AgentCommands` | `state` (players, modes, block counts), `config {uuid, player?}` (the server's copy), `slots [player]`, `mode {mode, player?}`, `placeUnchecked {id, at:[[x,y,z]...], scale?:[x,y,z], config?, customData?, player?}` (places as a slot load does, without the place remote's checks: a stand-in for a grandfathered save over today's limits, or with `customData` for a block an upgrader marked), `loadSlot {index, player?}` (through the load remote's own handler), `loadOtherSlot {userId, index, player?}` (another player's slot onto this plot, through the controller's private `forceLoadSlot`; returns the configs, which only reach a ride through the client's `configure`), `slotInfo {userId, index, id?, offset?, limit?}` (any player's slot read straight from the external database and placed nowhere: version, a count per block id, the saved data of blocks with `id`), `blockStats` (every block in ride mode: id, material id and name, health, and the chance per tick to catch fire; health is computed on a block's first hit, so the command computes it for untouched blocks through the damage controller's private `initHealth`), `buildScene {offset, limit, player?}` (what `/builds` uploads for the plot, through `CommandController`'s own `collectBuilds`, paged by box: render it with the bot's `BuildRender.ts`), `savedScene {userId, limit?}` (what `savedBuilds` uploads for any player: their Last exit and Last run slots through `collectSaved`, each with its total and its first `limit` blocks, default 3, or the `error` that stands in for blocks), `welds {part: "blocks"|"welds", offset, limit, player?}` (paged: the plot's blocks with id and scale, or every weld PlotWelder made between two blocks), `log [filter]` |
+| client, `AgentClientCommands` (`src/client/test/`) | `LocalPlayer.AgentClient` | `state`, `ride [spawn]` (what Run does, from that key of `getSpawnPositions`, the plot without one; works under touch emulation), `build`, `inputType "Desktop"` (the game's own `InputController`), `graph {samples:[[t,v] | [t]...], lines?, yMin?, yMax?}` (a graph window drawing those samples, `[t]` a gap; `yMin`/`yMax` pin the axis), `config uuid` (the owner's cache), `configure {uuid, config}` (what the config tool sends, with the given inputs merged over the block's current config; `config` decoded as `place` decodes it), `watchLogic [uuid...]` / `readLogic [count]` (the ride's inputs and outputs of those blocks after each tick that changed something), `tap {uuid, input, type, value}` (holds a value on one input of the running ride in place of its wire or config, from the next tick; tap again to change it; `vector3` as `[x,y,z]`, `color` as `[r,g,b]` 0–255), `untap [{uuid, input}]` (puts the wire back, on one input or all), `slots`, `place [{id, at:[x,y,z], yaw?, rotation?:[x,y,z], config?}]` (through the client's own place operation, which caches the placed configs as a tool does; `config` goes through `JSON.deserialize`, so a datatype is written as `JSON.serialize` writes it, e.g. a curve as `{"__type":"numberSequence","k":[[time,value,0],...]}`; `at` is studs from the plot origin, `yaw` and `rotation` degrees, `rotation` about the block's own axes after the yaw; returns the uuids in the order given), `connect [{from, output, to, input}]` (wires an output to an input through the client's own connect operation, as the wire tool does), `tutorials`, `runTutorial name`, `tutorialStatus` (the running tutorial's step, 1-based as its progress bar shows it, the step count and every text on its screen), `tutorialSkip [count]` (what Skip does, waiting for each step to end before the next; a skipped step sends its blocks, configs and wires as a player's Skip does, but the skip is not reported to the server), `tutorialSkipTo step` (skips until that step is running), `placeFinished name` (fails with the place operation's reason), `serializePlot` (the plot as TypeScript, as a tutorial recording writes it, through `BuildingDiffer.serializePlotToTsCode`), `showExport` (the Export popup with an export that only fails, for layout and focus tests), `importCurrent` (exports the plot and imports it back through `PlayerDataStorage.importPlayerSlot`), `importCode code` (a pasted code through `SaveImportController.importSlot`, popups included), `importReference {slotIndex, damageSignature?}` (a slot's reference code through the server's validation; `damageSignature` swaps the code's signature for text that is not Base64), `showCopy text` (the copy popup an export code is shown in), `showIDE code` (the Lua circuit's IDE holding `code`, with a save that goes nowhere), `showVerificationCode code` (the /verify popup with a made-up code, so none is published), `showSurvey` (the player survey toast, without the wait), `showBugReport [failing]` (the bug report, or with `true` the error report a failed config shows), `showPlayerReport` (the player report aimed at yourself, which the server refuses), `submitPlayerReport {targetId, reason, body}` (straight through the remote), `ponder blockId`, `ponderFailing` (a Ponder whose builder throws; reports what it left behind), `cutscene` (plays the update's cutscene, `client/scene/UpdateCutscene.ts`, mid-game; for what players see, set the Workspace attribute `CutscenePreview` to true in Edit and press Play, which plays it as soon as the services have started, and clear it afterwards), `showAlert text`, `showUpdateLogs`, `showQuickStart` (the guide a player with no saved builds gets on joining), `showRules` (the rules a player gets until they accept them; accepting here saves nothing), `closeTopPopup`, `rewriteSettings` (a settings write that changes nothing), `sky {sunbeams?, halo?, rainbow?, milkyWay?}` (holds those sky effects at strengths 0 to 1 whatever the sky would show; `{}` hands them back), `log [filter]` |
+
+```bash
+node scripts/studio-mcp.js play
+node scripts/studio-mcp.js client ride
+node scripts/studio-mcp.js agent config '{"uuid":"<block uuid>"}'
+node scripts/studio-mcp.js client log '"Error"'
+node scripts/studio-mcp.js stop
+```
+
+- The argument is one JSON value; a string needs its quotes inside the shell quotes. `help` lists a half's commands.
+- A command that fails prints `ERROR: <reason>` and exits 1 (Run disabled, no such block, unknown command, not an agent
+  session).
+- A plan runs steps in one process and writes every reply to a results file: `["play", "--placeholder"?]`, `["sleep", ms]`,
+  `["agent" | "client", command, arg?]`, `[mcpTool, args, target?]`, `["stop"]`. A failed step skips the rest, except a
+  final `["stop"]`, which always runs.
+- To add a command, add an entry to the half's command list; it receives the decoded argument, a throw becomes its
+  error, and its return value comes back as JSON.
+
+Rigging and testing a new block asset this way: "Creating a block from a new asset, over MCP" in
+[BLOCKS.md](BLOCKS.md).
+
+### Ready-made test builds
+
+`scripts/assemblies.json` holds builds to load instead of placing blocks one by one; reach for one before writing a
+scene of your own, and add a build there when a scene is worth repeating. In build mode, in a session `play` started:
+
+```bash
+node scripts/studio-mcp.js assembly                      # list them
+node scripts/studio-mcp.js assembly hmg                  # place and wire it; prints role -> uuid and its try steps
+node scripts/studio-mcp.js assembly hmg 0,0,-20 --run    # shifted by studs, then ride and run its try steps
+```
+
+| Build | What it is |
+|---|---|
+| `keylamp` | a key sensor wired to a lamp: placing, wiring and `watchLogic` in the smallest build |
+| `hmg` | Heavy Machine Gun on an anchor, firing along +Z, about 6.6 rounds a second |
+| `cannon` | Medium Cannon (breech, bore evacuator, barrel, muzzle) on an anchor, a shell every 8 s |
+| `thermal` | a thermal camera looking at a rocket, a jet, a motor and an IR spotlight, all running |
+| `car`, `plane` | the tutorials' finished builds, through `placeFinished` |
+
+- An entry's `blocks` are `place` arguments keyed by a role name, `wires` name roles, and `try` is plan steps with
+  `"{role}"` standing for that block's uuid. `--run` runs them; `expect` says what they should show.
+- Every `--run` rides anew, which drops the taps of an earlier ride.
+- The engines do not weld to an anchor under them; the thermal build stands them on the ground with `strength` tapped
+  to 0, which keeps the flame and the heat without the push.
+- A projectile is a Model under `workspace.Projectiles`; its pivot is not where it is when it appears, its first
+  BasePart is.
+- The Quadcopter, Radar Tracker and Train tutorials are written but have no recorded steps, so they are left out of
+  the game's tutorial list (`SandboxGame.ts`) until they are recorded.
 
 ## How the console relates to the game
 
@@ -41,6 +124,48 @@ node scripts/studio-mcp.js tool <name> '<json>' [target]
   `Interactable`).
 - Compiled shared modules can be `require`d from a console (`ReplicatedStorage.TS.building.BlocksSerializer`); the
   console gets its own copy, so only pure functions are useful.
+- **Press GUI with `ui press` / `ui open`, not the mouse.** `ui press '<query>'` runs the button's own handler
+  (AgentClientCommands `press`, from a Studio-only table in `ButtonComponent`), so it works on a button that is covered
+  or scrolled away and needs no click point. A button the game reads through raw `Activated`/`MouseButton1Click` (wire
+  markers, toggles, key choosers) has no handler there and gets a real click instead, if it is on screen.
+  `ui open 'Settings > General > Simple'` presses each step in turn, waiting up to 5 s for it to appear, as a menu
+  opens a level at a time. `ui type '<query>' '<text>'` fills a text box and submits it as Enter does (`CaptureFocus`,
+  then `ReleaseFocus(true)`, which fires `FocusLost` with enterPressed), so a rename handler runs.
+- **Fire keybinds with `key`, not `user_keyboard_input`.** `node scripts/studio-mcp.js keys [filter]` lists every live
+  keybind (action id, keys, settings path); `key '<action | path>' [seconds | down | up]` runs its handlers through
+  `KeybindRegistration.simulate`, with no keyboard event, so the input type stays as it is (a Gamepad session stays
+  Gamepad). A name matches the action id or the whole path (`freecam`, `'Freecam > Forward'`), then the last part of
+  the path (`'Tool 6'`), then part of the path; more than one match is an error that lists them. With no hold it
+  presses and releases a frame apart; `down`, then `up` in a later call, keeps it held in between. A keybind only
+  is listed once whatever owns it has registered it (`Keybinds.register` is lazy); input the game reads
+  straight from `UserInputService` (Shift+G hides the interface, the IDE) still needs `user_keyboard_input`.
+- **Find and click on-screen GUI with `ui`, not by path or by screenshot pixels.**
+  `node scripts/studio-mcp.js ui list ['<query>']` lists every visible button and text box, numbered in reading order,
+  with its click point, size, text and a path that names one instance (`Wrapper[13].blacklist`). Buttons that another
+  button lies over are left out; a collapsed dropdown's options lie under it. `ui mark` does the same and draws
+  numbered yellow tags over them for a screenshot. `ui click <n>` clicks a mark, and `ui click '<query>'` the closest
+  match. `ui unmark` removes the tags. A query is JSON, `{ text?, name?, path?, match?, class?, minSize?, maxSize?,
+  all?, covered?, offscreen? }`, where text, name and path match a case-insensitive substring, `match` any of the three,
+  and `all` includes labels and frames; plain text is `{ match }` (`ui press Groups`). The closest match wins: a whole
+  path, text or name equal to the query before one that only contains it. Buttons inside a BillboardGui (wire markers)
+  get their projected screen point.
+  `ui scroll '<query>'` finds the first match even while it is scrolled out of view and centres every ScrollingFrame
+  around it on it, as far as each canvas allows; the reply says whether it is now on screen and gives its click point.
+  With `"to": [x, y]` in the query, the ScrollingFrame that is or holds the match gets that `CanvasPosition` instead
+  (`ui scroll '{"name":"Sections","class":"ScrollingFrame","to":[0,0]}'` returns the help sidebar to the top).
+  Measured, and the reason for all this:
+  - **Click points are `AbsolutePosition` itself.** `user_mouse_input` clicks in that space, and
+    `GetGuiObjectsAtPosition` uses it too. There is no GuiInset correction, even for an `IgnoreGuiInset` ScreenGui,
+    whose top bar buttons sit at negative y (Settings at y -40). Adding the inset misses by 58 px.
+  - **Screenshots are in physical pixels.** At 125% display scaling the viewport was 1179×544 and the capture
+    1474×680, so a point read off a screenshot is 1.25× the click point.
+  - **Paths are ambiguous.** The settings sidebar holds 16 frames named `Wrapper`, so an `instance_path` through
+    one picks whichever comes first, or fails.
+- **Never `require` `ReplicatedStorage.TS.Remotes` (or a module that imports it) from a client console.** Its copy
+  builds every remote again, and a server-to-client function's new wrapper sets `OnClientInvoke` over the game's:
+  `modes.setOnClient` then never reaches `PlayModeController`, so the server enters ride mode while the client stays
+  in build mode, with no error anywhere. Measured: one such `require` in a fresh playtest, then a ride, gives server
+  `ride` and client `build`. Send through an agent command, or fire the `RemoteEvent` instance directly.
 - **Stop every playtest you start** (`studio-mcp.js stop`) once testing is done, and confirm `studios` shows only
   `edit`. With a write token set, a running session keeps writing to production and saves again on exit.
 - **A running playtest keeps the code it started with.** Rojo syncs into the edit place, not into a running session.
@@ -79,7 +204,36 @@ node scripts/studio-mcp.js tool <name> '<json>' [target]
 - **Input sent before the client has loaded is dropped.** Wait until the GUI exists (`PlayerGui.Popups`) before pressing
   a key, or the press does nothing and the next screenshot misleads.
 - **Setting the input type from the console does nothing to the game.** The console's `require` returns its own
-  `InputController`. Set it from a temporary `LocalScript` (the `zz*` pattern above) that watches an attribute.
+  `InputController`. Use `studio-mcp.js client inputType`, or a temporary `LocalScript` (the `zz*` pattern above).
+- **Simulated keys switch the game to Desktop** (`key` does not). `user_keyboard_input` is keyboard input, so the game's input type
+  follows it, even for the `Button*` codes (which do not press the selected GUI object either). Read anything
+  input-type dependent before pressing a key, or set the type back with `client inputType`. Arrow keys and Return do
+  move and press the gamepad selection (`GuiService.SelectedObject`).
+- **Under the device simulator, mouse clicks arrive as touch** whatever the game's input type, so clicking a top-bar
+  button does nothing there. Open what a test needs with an agent command (`client showExport`) instead.
+  The game's input type stays Desktop there (`MouseEnabled` is still true) until `client inputType "Touch"`.
+  A click also lands left of where it is aimed: measured 47 px on the Galaxy A06 in landscape, at every UI scale,
+  so `ui click` misses a small button. Read the touch's position from `UserInputService.InputBegan` and aim
+  `user_mouse_input` that much to the right.
+- **Only `warn`/`print` reach the log.** `$log` and `$warn` go through the game's logger, which filters them out of
+  `client log`; a temporary probe uses Roblox's `warn`.
+
+## Long loops
+
+A heavy script can freeze the whole PC, not only Studio, because it shares memory with whatever else the user has open,
+often the live game. On 2026-12-16 a playtest holding about 37,000 terrain parts, with a search over 14,400 map tiles
+running in it, came just before the user's screen froze and the PC restarted. Before running any loop over many parts,
+chunks, blocks or slots, in Studio or in a local script:
+
+- **Break it up.** Run it in `task.spawn`, call `task.wait()` whenever about 10 ms have passed since the last one, and
+  read the progress from a second call. A pause every few items is not enough when one item can take a second.
+- **Free memory in each batch.** A pause alone frees the processor, not the memory. Destroy the instances a batch
+  made, clear its tables, and return counts instead of keeping every result. Keep only what the next step needs.
+- **Cap it.** Set a limit on time and on the number of instances, and a flag (`_G.stop`) that ends the loop early. A
+  command that times out or is interrupted does not stop a loop already running in Studio.
+- **Start small.** Run one batch, check its time and the free memory, then decide on the rest:
+  `(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory`, in KB. Below about 2 GB, do not start.
+- **Clean up at the end.** Stop the playtest as soon as the check is done, before moving to other work.
 
 ## Spotting a hang
 
@@ -101,7 +255,8 @@ names it. If every subscriber returns promptly that way, the loop is in the disp
 A block's config is not an attribute on its model. It lives in `BlockConfigStore`, which is authoritative on the
 server and, on the owner's client, a cache seeded only from the slot-load reply and the owner's own edits. A console
 script can update neither copy the way the game reads it, and loading a slot to seed it writes to the database when a
-write token is set. What works:
+write token is set. In an agent session, `studio-mcp.js client configure '{"uuid":…,"config":{"input":{"type":…,"config":…}}}'`
+updates both in build mode, as the config tool does. Without one:
 
 1. Place the block in build mode with `building_place` and no `config`.
 2. Send the config as the config tool does: `building_updatecfg:InvokeServer({ plot, configs = {{ block, scfg = json }} })`.
@@ -128,9 +283,29 @@ the slider's `targetPos`) have it enabled by default, with a `startValue` of its
 - **Check `.studioconfig.json`'s `writetoken` is empty** (generated from `.env`'s `WRITETOKEN`). Empty means
   read-only against production; a token makes the playtest write to the live database.
 - A 4xx from the external database (a route not deployed yet) only warns; a 5xx marks it down for the session.
-- **Starting a Server & Clients session:** the test controls are at the top left of the edit window (mode dropdown,
-  player count, play button). The server answers within seconds; the clients take about a minute to load and only
-  then appear in `studios` (the server lists no players until they join).
+- **A Server & Clients session** is started and driven by `studio-mcp.js servers`, with no mouse:
+  `start [players] ['<settings json>'] [edit target]` returns once every player has loaded (the settings are what the
+  test accounts start with, over the defaults), `add [players]`, `leave [PlayerName]`, and `end [edit target]`, which
+  closes every window of the session. The edit target is `edit:place.rbxl` unless given. The server keeps running with
+  no players left. It uses `StudioTestService`; `stop` does not end such a session.
+- **Memory:** the server and each client take about 1–2 GB each. With little free, keep one client and
+  have it `leave` and `add` again rather than opening two.
+
+## Closed tests of save code
+
+A temporary `out/server/zz*.server.luau` Script can build its own `SlotDatabase` on an in-memory backend and fake player
+rows, with `ExternalDatabase`'s calls swapped for fakes, and reproduce a save race without touching real data. Remove the
+file from `out/` once the playtest has started.
+
+- **A fake `SlotDatabase` keeps running its drain loop forever.** Once the real `ExternalDatabase` calls are restored, it
+  pushes whatever is left in its outbox to the live backend. Clear every fake's `pendingSync` before restoring, and use
+  negative player ids, which no Roblox account has.
+- **Swap `AdminCommands.register` for a no-op while constructing one**: a second registration of `migrate` throws.
+- **Studio writes go to the live database.** For a test that loads or saves through the real remotes, pick a slot index
+  far above every slot (900) and load it alone first: it must come back empty. A slot can hold a build upstream without
+  being in the player's slot list (index 0 does), so "not listed" is not "empty".
+- **Test a reported problem before raising it.** A code reading of GUI behaviour can be wrong (a Shift+G finding that
+  `user_keyboard_input` disproved in one press); `screen_capture` and `video_capture` show what the player sees.
 
 ## Remotes worth knowing
 
@@ -142,7 +317,7 @@ with `FindFirstChild(name, true)`.
 | Change play mode | `ReplicatedStorage.md_set:InvokeServer({ mode = "ride" \| "build" })` |
 | Report damage | `ReplicatedStorage.block_damage:FireServer({{ block = model, damage = { heatDamage, impactDamage, explosiveDamage, impulseHeat } }})` — `impulseHeat` is a boolean; any other shape kicks the sender |
 | Change a setting | `player_updsettings:FireServer({ replication = { pvp = false } })` — PvP is fixed at ride start, so re-ride (build, then ride) for it to apply |
-| Detonate own TNT | `ReplicatedStorage.explode:FireServer({ part, epicenter, affected = {}, at = workspace:GetServerTimeNow() })` |
+| Detonate own TNT | In ride mode, `studio-mcp.js client tap '{"uuid":…,"input":"explode","type":"bool","value":true}'`: the block's own logic, with the explosion, impact and fire effects played on the owner's client. The raw remote is `ReplicatedStorage.explode:FireServer({ part, epicenter, affected = {}, live = { radius, pressure, flammable }, at = workspace:GetServerTimeNow() })`; without `live` the payload fails its strict check and the sender is kicked |
 | Spawn a shell | `ReplicatedStorage.shell_spawn_c2s:FireServer({ originPart = marker, baseDamage = 0, modifiers, blast })` |
 | Claim a shell impact | `ReplicatedStorage.explode_at:FireServer({ position })` |
 | Place blocks (build mode) | `building_place:InvokeServer({ plot = <plot folder>, blocks = {{ id, location, color = { color, alpha }, material }} })` |
@@ -162,8 +337,9 @@ together. `b_weapon_fire_s2c` (the firing sound) is server-sent and has no `c2s`
 
 ## Multi-player tests
 
-- Studio's test accounts are `Player1`, `Player2`, ... with UserIds `-1`, `-2`. Their rows are fresh, so settings are
-  the definition defaults (PvP on). A plot may still auto-load a build from the Studio DataStore.
+- Studio's test accounts are `Player1`, `Player2`, ... with UserIds `-1`, `-2`. In Studio their rows start fresh every
+  session and are never loaded from the external database (`SandboxGame`), so settings are the definition
+  defaults (PvP on), plus whatever `studio-mcp.js servers start <players> '<settings json>'` put in `.studiotest.json`. A plot may still auto-load a build from the Studio DataStore.
 - Character limbs are convenient targets: damageable while their owner rides and is mortal. Limb max health is 100;
   a break leaves the `Motor6D` disabled with `Dismembered` set, a detach also disables the `<joint> Socket` in
   `ConstraintsFolder`.

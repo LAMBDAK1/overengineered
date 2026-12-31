@@ -18,6 +18,9 @@
 			},
 			"studioconfig": {
 				"$path": ".studioconfig.json"
+			},
+			"studiotest": {
+				"$path": ".studiotest.json"
 			}
 		},
 		"ReplicatedStorage": {
@@ -36,6 +39,12 @@
 			},
 			"engine": {
 				"$path": "out/engine/shared"
+			}
+		},
+		"ReplicatedFirst": {
+			"$className": "ReplicatedFirst",
+			"TS": {
+				"$path": "out/first"
 			}
 		},
 		"StarterPlayer": {

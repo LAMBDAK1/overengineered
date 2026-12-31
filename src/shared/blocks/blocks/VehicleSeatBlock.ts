@@ -136,11 +136,37 @@ class Logic extends InstanceBlockLogic<typeof definition, VehicleSeatModel> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Driving");
+	{
+		article.addHeader("The driver seat");
+		article.addBody(
+			"A build can have 1 Driver seat. Entering ride mode puts you in it. But if a Spawn block has its Use Vehicle Seat option turned off, the Spawn block picks where you start instead.",
+		);
+		article.addBody(
+			"Keys and on-screen buttons that control your blocks stop working once you leave the seat, or someone else sits in it. They work again when you sit back in it.",
+		);
+	}
+	article.addPage("Inputs and outputs");
+	{
+		article.addHeader("Lock and Sittable");
+		article.addBody(
+			"While <b>Lock</b> is true and you sit in the seat, jumping is turned off, so you cannot leave the seat. This affects only you, not other players.",
+		);
+		article.addBody("While <b>Sittable</b> is false, touching the seat no longer sits anyone in it.");
+		article.addHeader("Occupied and Occupant Name");
+		article.addBody(
+			"<b>Occupied</b> is true while anyone sits in the seat. <b>Occupant Name</b> is that player's username, and has no value while the seat is empty.",
+		);
+	}
+});
+
 export const VehicleSeatBlock = {
 	...BlockCreation.defaults,
 	id: "vehicleseat",
 	displayName: "Driver seat",
 	description: "A seat for your vehicle. Allows you to control your contraption",
+	page,
 	limit: 1,
 	search: { partialAliases: ["vehicle"] },
 

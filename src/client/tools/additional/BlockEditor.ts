@@ -1,5 +1,5 @@
-import { ReplicatedStorage, RunService, Workspace } from "@rbxts/services";
-import { getCursorRay } from "client/CursorService";
+import { Players, ReplicatedStorage, RunService, Workspace } from "@rbxts/services";
+import { getCursorRay, snapNormalToFace } from "client/CursorService";
 import { TooltipsHolder } from "client/gui/static/TooltipsControl";
 import { FloatingText } from "client/tools/additional/FloatingText";
 import { MoveGrid, ScaleGrid } from "client/tools/additional/Grid";
@@ -22,11 +22,14 @@ import { ArgsSignal } from "engine/shared/event/Signal";
 import { BB } from "engine/shared/fixes/BB";
 import { MathUtils } from "engine/shared/fixes/MathUtils";
 import { Strings } from "engine/shared/fixes/String.propmacro";
+import { PlayerRank } from "engine/shared/PlayerRank";
 import { BlockManager } from "shared/building/BlockManager";
 import { BuildingManager } from "shared/building/BuildingManager";
 import { SharedBuilding } from "shared/building/SharedBuilding";
 import { Colors } from "shared/Colors";
+import { PerspectiveService } from "shared/PerspectiveService";
 import type { MainScreenBottomLayer, MainScreenLayout } from "client/gui/MainScreenLayout";
+import type { BuildingMode } from "client/modes/build/BuildingMode";
 import type { ClientBuildingTypes } from "client/modes/build/ClientBuilding";
 import type { PlayerDataStorage } from "client/PlayerDataStorage";
 import type { Theme } from "client/Theme";
@@ -40,6 +43,17 @@ interface EditingBlock {
 	readonly origModel: BlockModel;
 	readonly origLocation: CFrame;
 	readonly origScale: Vector3;
+	/** Where the block was when the handles last got their axes; `reposition` works from here, undo from `orig` */
+	baseLocation: CFrame;
+	baseScale: Vector3;
+}
+interface Editing {
+	readonly blocks: readonly EditingBlock[];
+	readonly previews: readonly SharedBuilding.BlockPreview[];
+	/** Goes up each time the blocks are put somewhere else */
+	revision: number;
+	/** Where the blocks are now, as the bounds last given to `reposition` */
+	applied?: BB;
 }
 
 class HandleMovementController extends Component {
@@ -138,18 +152,21 @@ class HandleMovementController extends Component {
 	}
 }
 
-type EditMode = "move" | "rotate" | "scale";
+type EditMode = "move" | "drag" | "rotate" | "scale";
 
-const repositionOne = (block: BlockModel, origModel: BlockModel, location: CFrame, scale: Vector3) => {
-	block.PivotTo(location);
-	SharedBuilding.scale(block, origModel, scale);
-};
 const almostSame = (left: number, right: number) => math.abs(left - right) < 0.0001;
-const reposition = (blocks: readonly EditingBlock[], originalBB: BB, currentBB: BB) => {
-	const scalediff = currentBB.originalSize.div(originalBB.originalSize);
+const reposition = (editing: Editing, originalBB: BB, currentBB: BB) => {
+	const applied = editing.applied;
+	if (applied && applied.center === currentBB.center && applied.originalSize === currentBB.originalSize) return;
+	editing.applied = currentBB;
+	editing.revision++;
 
-	for (const { block, origModel, origLocation, origScale } of blocks) {
-		const localToOriginalLocation = originalBB.center.ToObjectSpace(origLocation);
+	const scalediff = currentBB.originalSize.div(originalBB.originalSize);
+	const locations: CFrame[] = [];
+	const scales: Vector3[] = [];
+
+	for (const { baseLocation, baseScale } of editing.blocks) {
+		const localToOriginalLocation = originalBB.center.ToObjectSpace(baseLocation);
 
 		const newloc = currentBB.center.ToWorldSpace(
 			localToOriginalLocation.Rotation.add(localToOriginalLocation.Position.mul(scalediff)),
@@ -157,10 +174,10 @@ const reposition = (blocks: readonly EditingBlock[], originalBB: BB, currentBB: 
 
 		let newscale: Vector3;
 		if (almostSame(scalediff.X, scalediff.Y) && almostSame(scalediff.Y, scalediff.Z)) {
-			newscale = origScale.mul(scalediff.X);
+			newscale = baseScale.mul(scalediff.X);
 		} else {
-			newscale = origScale.mul(
-				originalBB.center.ToObjectSpace(origLocation).Rotation.PointToObjectSpace(scalediff).Abs(),
+			newscale = baseScale.mul(
+				originalBB.center.ToObjectSpace(baseLocation).Rotation.PointToObjectSpace(scalediff).Abs(),
 			);
 		}
 
@@ -168,8 +185,11 @@ const reposition = (blocks: readonly EditingBlock[], originalBB: BB, currentBB: 
 		// on submit. Per block, since each carries its own starting scale.
 		newscale = newscale.apply((n) => math.clamp(n, BuildingManager.MinScale, BuildingManager.MaxScale));
 
-		repositionOne(block, origModel, newloc, newscale);
+		locations.push(newloc);
+		scales.push(newscale);
 	}
+
+	SharedBuilding.movePreviews(editing.previews, locations, scales);
 };
 
 interface EditComponent extends Component {
@@ -242,7 +262,7 @@ const createButtonSwitchList = <K extends string>(
 class MoveComponent extends Component implements EditComponent {
 	constructor(
 		handles: typeof ReplicatedStorage.Assets.Helpers.EditHandles,
-		blocks: readonly EditingBlock[],
+		editing: Editing,
 		originalBB: BB,
 		grid: ReadonlyObservableValue<MoveGrid>,
 		@inject plot: SharedPlot,
@@ -266,9 +286,10 @@ class MoveComponent extends Component implements EditComponent {
 		const floatingText = this.parent(FloatingText.create(handles));
 		const startbb = bb;
 		const updateFloatingText = () => {
-			floatingText.text.set(formatVecForFloatingText(handles.Position.sub(startbb.center.Position)));
+			const moved = handles.Position.sub(startbb.center.Position);
+			floatingText.text.set(formatVecForFloatingText(plot.plotDirection.VectorToObjectSpace(moved)));
 			floatingText.subtext?.set(
-				formatVecForFloatingText(handles.Position.sub(plot.instance.BuildingArea.GetPivot().Position), false),
+				formatVecForFloatingText(plot.origin.PointToObjectSpace(handles.Position), false),
 			);
 		};
 		updateFloatingText();
@@ -277,7 +298,7 @@ class MoveComponent extends Component implements EditComponent {
 			delta = grid.get().constrain(handles.GetPivot(), delta);
 
 			handles.PivotTo(bb.center.add(delta));
-			reposition(blocks, originalBB, BB.fromPart(handles));
+			reposition(editing, originalBB, BB.fromPart(handles));
 
 			updateFloatingText();
 		};
@@ -306,19 +327,15 @@ class MoveComponent extends Component implements EditComponent {
 				bb = BB.fromPart(handles);
 				let targetPosition = bb.center.Position;
 
-				// костыль of fixing the plots position
-				targetPosition = targetPosition.add(new Vector3(0, 0.5, 0.5));
-
 				const sizeOffset = bb.getRotatedSize().apply((v) => (v < 0.5 ? 0 : (v % 2) / 2));
 				targetPosition = targetPosition.sub(sizeOffset);
 				targetPosition = grid.get().constrain(CFrame.identity, targetPosition);
 				targetPosition = targetPosition.add(sizeOffset);
 
 				// targetPosition = constrainPositionToGrid(targetPosition, 1);
-				targetPosition = targetPosition.sub(new Vector3(0, 0.5, 0.5));
 
 				handles.PivotTo(bb.center.Rotation.add(targetPosition));
-				reposition(blocks, originalBB, (bb = BB.fromPart(handles)));
+				reposition(editing, originalBB, (bb = BB.fromPart(handles)));
 				updateFloatingText();
 			});
 
@@ -389,11 +406,69 @@ class MoveComponent extends Component implements EditComponent {
 						currentMovement = undefined;
 
 						bb = BB.fromPart(handles);
-						reposition(blocks, originalBB, bb);
+						reposition(editing, originalBB, bb);
 						visualizer.stop();
 					},
 				),
 			);
+		});
+	}
+}
+
+/** Seconds a right click may be held and still cancel; a longer hold turns the camera */
+const dragCancelClick = 0.25;
+
+/** The selection follows the cursor and rests on the surface under it, keeping its rotation */
+@injectable
+class DragComponent extends Component implements EditComponent {
+	constructor(
+		handles: typeof ReplicatedStorage.Assets.Helpers.EditHandles,
+		editing: Editing,
+		originalBB: BB,
+		grid: ReadonlyObservableValue<MoveGrid>,
+		finish: () => void,
+		cancel: () => void,
+	) {
+		super();
+
+		const params = new RaycastParams();
+		const character = LocalPlayer.character.get();
+		const excluded: Instance[] = editing.blocks.map((b) => b.block);
+		if (character) excluded.push(character);
+		params.ExcludeInstances = excluded;
+
+		const follow = () => {
+			const ray = getCursorRay();
+			const hit = Workspace.Raycast(ray.Origin, ray.Direction.mul(1000), params);
+			if (!hit) return;
+
+			const normal = snapNormalToFace(hit.Instance, hit.Normal);
+			const rotation = handles.CFrame.Rotation;
+			const size = handles.Size;
+			const extent =
+				(math.abs(normal.Dot(rotation.XVector)) * size.X +
+					math.abs(normal.Dot(rotation.YVector)) * size.Y +
+					math.abs(normal.Dot(rotation.ZVector)) * size.Z) /
+				2;
+
+			const target = hit.Position.add(normal.mul(extent));
+			const delta = grid.get().constrain(originalBB.center, target.sub(originalBB.center.Position));
+			const position = originalBB.center.Position.add(delta);
+			if (position === handles.Position) return;
+
+			handles.PivotTo(rotation.add(position));
+			reposition(editing, originalBB, BB.fromPart(handles));
+		};
+		this.event.subscribe(RunService.PostSimulation, follow);
+
+		let rightDownAt: number | undefined;
+		this.event.subInput((ih) => {
+			ih.onMouse1Down(finish, false);
+			ih.onMouse2Down(() => (rightDownAt = os.clock()), false);
+			ih.onMouse2Up(() => {
+				if (rightDownAt !== undefined && os.clock() - rightDownAt < dragCancelClick) cancel();
+				rightDownAt = undefined;
+			}, false);
 		});
 	}
 }
@@ -404,17 +479,73 @@ class MoveComponent extends Component implements EditComponent {
 class RotateComponent extends Component implements EditComponent {
 	constructor(
 		handles: typeof ReplicatedStorage.Assets.Helpers.EditHandles,
-		blocks: readonly EditingBlock[],
+		editing: Editing,
 		originalBB: BB,
 		grid: ReadonlyObservableValue<RotateGrid>,
+		@inject plot: SharedPlot,
 		@inject theme: Theme,
 		@inject mainScreen: MainScreenLayout,
+		@inject mode: BuildingMode,
 	) {
 		super();
 
 		const forEachHandle = (func: (handle: ArcHandles) => void) => {
 			func(handles.Rotate.ArcHandles);
 		};
+
+		// the blocks' average position, in the selection's own space as it was before editing
+		let average = Vector3.zero;
+		for (const { baseLocation } of editing.blocks) {
+			average = average.add(originalBB.center.PointToObjectSpace(baseLocation.Position));
+		}
+		average = average.div(math.max(editing.blocks.size(), 1));
+
+		const pivotPoint = (): Vector3 => {
+			const pivot = mode.rotatePivot.get();
+			if (pivot === "custom") return mode.customPivot.get() ?? handles.Position;
+			if (pivot === "sphere") {
+				// scaled as reposition scales every block's offset
+				return handles.CFrame.PointToWorldSpace(average.mul(handles.Size.div(originalBB.originalSize)));
+			}
+
+			return handles.Position;
+		};
+		/** The selection's frame turned by `rotation` about `pivot`, in the selection's own axes */
+		const turned = (frame: CFrame, pivot: Vector3, rotation: CFrame) => {
+			const around = new CFrame(pivot).mul(frame.Rotation);
+			return around.mul(rotation).mul(around.ToObjectSpace(frame));
+		};
+		const centerGizmo = (rotation: CFrame, pivot: Vector3) =>
+			handles.Rotate.Center.PivotTo(rotation.Rotation.add(pivot));
+		let currentRotation: { readonly axis: Enum.Axis; relativeAngle: number; readonly pivot: Vector3 } | undefined;
+
+		const marker = Element.create(
+			"Part",
+			{
+				Anchored: true,
+				CanCollide: false,
+				CanQuery: false,
+				Size: Vector3.one.mul(0.2),
+				Color: Colors.white,
+				Shape: Enum.PartType.Ball,
+				Parent: Workspace,
+			},
+			{
+				highlight: Element.create("Highlight", {
+					FillColor: Colors.red,
+					DepthMode: Enum.HighlightDepthMode.AlwaysOnTop,
+				}),
+			},
+		);
+		ComponentInstance.init(this, marker);
+		const updateMarker = () => {
+			marker.Transparency = mode.rotatePivot.get() === "rect" ? 1 : 0;
+			marker.highlight.Enabled = mode.rotatePivot.get() !== "rect";
+			marker.Position = pivotPoint();
+			if (!currentRotation) centerGizmo(handles.CFrame, pivotPoint());
+		};
+		this.event.subscribeObservable(mode.rotatePivot, updateMarker, true);
+		this.event.subscribeObservable(mode.customPivot, updateMarker);
 
 		this.onEnabledStateChange((enabled) => forEachHandle((handle) => (handle.Visible = enabled)));
 		this.onEnable(() => (handles.Rotate.Center.Size = handles.Size));
@@ -431,23 +562,24 @@ class RotateComponent extends Component implements EditComponent {
 			};
 
 			floatingText.text.set(format(handles.CFrame.Rotation.ToObjectSpace(startbb.center.Rotation), true));
-			floatingText.subtext?.set(format(handles.CFrame.Rotation, false));
+			floatingText.subtext?.set(format(plot.plotDirection.ToObjectSpace(handles.CFrame.Rotation), false));
 		};
 		updateFloatingText();
 
-		const update = (axis: Enum.Axis, relativeAngle: number) => {
+		const update = (axis: Enum.Axis, relativeAngle: number, pivot: Vector3) => {
 			const roundedRelativeAngle = grid.get().constrain(relativeAngle);
-			handles.PivotTo(bb.center.mul(CFrame.fromAxisAngle(Vector3.FromAxis(axis), roundedRelativeAngle)));
-			handles.Rotate.Center.PivotTo(bb.center.mul(CFrame.fromAxisAngle(Vector3.FromAxis(axis), relativeAngle)));
+			handles.PivotTo(
+				turned(bb.center, pivot, CFrame.fromAxisAngle(Vector3.FromAxis(axis), roundedRelativeAngle)),
+			);
+			centerGizmo(turned(bb.center, pivot, CFrame.fromAxisAngle(Vector3.FromAxis(axis), relativeAngle)), pivot);
 
-			reposition(blocks, originalBB, BB.fromPart(handles));
+			reposition(editing, originalBB, BB.fromPart(handles));
 			updateFloatingText();
 		};
 
-		let currentRotation: { readonly axis: Enum.Axis; relativeAngle: number } | undefined;
 		const updateFromCurrentRotation = (): void => {
 			if (!currentRotation) return;
-			update(currentRotation.axis, currentRotation.relativeAngle);
+			update(currentRotation.axis, currentRotation.relativeAngle, currentRotation.pivot);
 		};
 
 		this.event.subscribeObservable(grid, updateFromCurrentRotation);
@@ -459,24 +591,22 @@ class RotateComponent extends Component implements EditComponent {
 				bb = BB.fromPart(handles);
 
 				const [x, y, z] = handles.CFrame.Rotation.ToObjectSpace(startbb.center.Rotation).ToOrientation();
-				handles.PivotTo(
-					new CFrame(bb.center.Position).mul(
-						CFrame.fromOrientation(
-							grid.get().constrain(x),
-							grid.get().constrain(y),
-							grid.get().constrain(z),
-						),
-					),
+				const snapped = CFrame.fromOrientation(
+					grid.get().constrain(x),
+					grid.get().constrain(y),
+					grid.get().constrain(z),
 				);
-				handles.Rotate.Center.PivotTo(handles.GetPivot());
+				handles.PivotTo(turned(bb.center, pivotPoint(), bb.center.Rotation.Inverse().mul(snapped)));
+				centerGizmo(handles.CFrame, pivotPoint());
 
-				reposition(blocks, originalBB, (bb = BB.fromPart(handles)));
+				reposition(editing, originalBB, (bb = BB.fromPart(handles)));
 				updateFloatingText();
+				updateMarker();
 			});
 
 		const sub = (handle: ArcHandles) => {
 			this.event.subscribe(handle.MouseDrag, (axis, relativeAngle, deltaRadius) => {
-				currentRotation ??= { axis, relativeAngle };
+				currentRotation ??= { axis, relativeAngle, pivot: pivotPoint() };
 				currentRotation.relativeAngle = relativeAngle;
 
 				updateFromCurrentRotation();
@@ -484,10 +614,11 @@ class RotateComponent extends Component implements EditComponent {
 
 			this.event.subscribe(handle.MouseButton1Up, () => {
 				currentRotation = undefined;
-				handles.Rotate.Center.PivotTo(handles.GetPivot());
+				centerGizmo(handles.CFrame, pivotPoint());
 
 				bb = BB.fromPart(handles);
-				reposition(blocks, originalBB, bb);
+				reposition(editing, originalBB, bb);
+				updateMarker();
 			});
 		};
 		forEachHandle(sub);
@@ -502,7 +633,7 @@ class ScaleComponent extends Component implements EditComponent {
 
 	constructor(
 		handles: typeof ReplicatedStorage.Assets.Helpers.EditHandles,
-		blocks: readonly EditingBlock[],
+		editing: Editing,
 		originalBB: BB,
 		grid: ReadonlyObservableValue<ScaleGrid>,
 		@inject keybinds: Keybinds,
@@ -510,6 +641,7 @@ class ScaleComponent extends Component implements EditComponent {
 		@inject theme: Theme,
 	) {
 		super();
+		const blocks = editing.blocks;
 
 		const forEachHandle = (func: (handle: Handles) => void) => {
 			func(handles.Scale.XHandles);
@@ -545,40 +677,9 @@ class ScaleComponent extends Component implements EditComponent {
 		const floatingText = this.parent(FloatingText.create(handles));
 		const startbb = bb;
 
-		// couldent find a function that gives the bounds of everything
-		const getBoundsSize = () => {
-			let min = new Vector3(math.huge, math.huge, math.huge);
-			let max = new Vector3(-math.huge, -math.huge, -math.huge);
-
-			for (const { block } of blocks) {
-				const [cf, size] = block.GetBoundingBox();
-				const h = size.mul(0.5);
-
-				const offsets = [
-					new Vector3(h.X, h.Y, h.Z),
-					new Vector3(h.X, h.Y, -h.Z),
-					new Vector3(h.X, -h.Y, h.Z),
-					new Vector3(h.X, -h.Y, -h.Z),
-					new Vector3(-h.X, h.Y, h.Z),
-					new Vector3(-h.X, h.Y, -h.Z),
-					new Vector3(-h.X, -h.Y, h.Z),
-					new Vector3(-h.X, -h.Y, -h.Z),
-				];
-
-				for (const off of offsets) {
-					const c = cf.Position.add(off);
-					min = new Vector3(math.min(min.X, c.X), math.min(min.Y, c.Y), math.min(min.Z, c.Z));
-					max = new Vector3(math.max(max.X, c.X), math.max(max.Y, c.Y), math.max(max.Z, c.Z));
-				}
-			}
-
-			return max.sub(min);
-		};
-
 		const updateFloatingText = () => {
 			floatingText.text.set(formatVecForFloatingText(handles.Size.sub(startbb.originalSize)));
-			const scale = getBoundsSize();
-			floatingText.subtext?.set("(" + formatVecForFloatingText(scale, false) + ")");
+			floatingText.subtext?.set("(" + formatVecForFloatingText(handles.Size, false) + ")");
 		};
 		updateFloatingText();
 
@@ -622,17 +723,15 @@ class ScaleComponent extends Component implements EditComponent {
 					new CFrame(localPivot.add(localPivot.apply(math.sign).mul(handles.Size.div(-2)))),
 				),
 			);
-			reposition(blocks, originalBB, BB.fromPart(handles));
+			reposition(editing, originalBB, BB.fromPart(handles));
 
-			const overscaled = blocks.any(
-				(b) => b.block.PrimaryPart!.Size.div(b.origModel.PrimaryPart!.Size).findMax() > 512,
-			);
+			// a block removed mid-drag, by undo or another player, has no PrimaryPart left to measure
+			const scaleOf = (b: EditingBlock) => b.block.PrimaryPart?.Size.div(b.origModel.PrimaryPart!.Size);
+			const overscaled = blocks.any((b) => (scaleOf(b)?.findMax() ?? 0) > 512);
 			if (overscaled) {
 				this.error.set("Some blocks are scaled too big (maximum is 512x)");
 			} else {
-				const underscaled = blocks.any(
-					(b) => b.block.PrimaryPart!.Size.div(b.origModel.PrimaryPart!.Size).findMin() < 1 / 128,
-				);
+				const underscaled = blocks.any((b) => (scaleOf(b)?.findMin() ?? 1) < 1 / 128);
 				if (underscaled) {
 					this.error.set("Some blocks are scaled too small (minimum is 1/128x)");
 				} else {
@@ -679,7 +778,7 @@ class ScaleComponent extends Component implements EditComponent {
 				pivot.CFrame = CFrame.identity;
 
 				bb = BB.fromPart(handles);
-				reposition(blocks, originalBB, bb);
+				reposition(editing, originalBB, bb);
 			});
 		});
 
@@ -702,7 +801,7 @@ class ScaleComponent extends Component implements EditComponent {
 					.add(grid.get().constrain(Vector3.zAxis, CFrame.identity, new Vector3(0, 0, target.Z)));
 
 				handles.Size = target;
-				reposition(blocks, originalBB, (bb = BB.fromPart(handles)));
+				reposition(editing, originalBB, (bb = BB.fromPart(handles)));
 				updateFloatingText();
 			});
 
@@ -767,12 +866,15 @@ export class BlockEditor extends Component {
 		move: Keybinds.registerDefinition("edit_move", ["Edit tool", "Move"], [["F"], ["ButtonX"]]),
 		rotate: Keybinds.registerDefinition("edit_rotate", ["Edit tool", "Rotate"], [["R"]]),
 		scale: Keybinds.registerDefinition("edit_scale", ["Edit tool", "Scale"], [["B"]]),
+		drag: Keybinds.registerDefinition("edit_drag", ["Edit tool", "Drag"], []),
+		cancel: Keybinds.registerDefinition("edit_cancel", ["Edit tool", "Cancel"], []),
+		finish: Keybinds.registerDefinition("edit_finish", ["Edit tool", "Finish"], []),
 	} as const satisfies { readonly [k in string]: KeybindDefinition };
 
 	private readonly _completed = new ArgsSignal<[state: "completed" | "cancelled"]>();
 	readonly completed = this._completed.asReadonly();
 
-	private readonly editBlocks: readonly EditingBlock[];
+	private readonly editing: Editing;
 	private readonly currentMode: ObservableValue<EditMode>;
 
 	private readonly moveGrid = new ObservableValue(MoveGrid.def);
@@ -785,7 +887,7 @@ export class BlockEditor extends Component {
 		blocks: readonly BlockModel[],
 		startMode: EditMode,
 		bounds: BB,
-		editMode: "global" | "local",
+		editMode: ReadonlyObservableValue<"global" | "local">,
 		@inject keybinds: Keybinds,
 		@inject blockList: BlockList,
 		@inject playerData: PlayerDataStorage,
@@ -798,6 +900,7 @@ export class BlockEditor extends Component {
 
 		const actions = {
 			move: this.parent(new Action(() => setModeByKey("move"))),
+			drag: this.parent(new Action(() => setModeByKey("drag"))),
 			rotate: this.parent(new Action(() => setModeByKey("rotate"))),
 			scale: this.parent(new Action(() => setModeByKey("scale"))),
 
@@ -813,8 +916,12 @@ export class BlockEditor extends Component {
 		actions.move.initKeybind(keybinds.fromDefinition(BlockEditor.keybinds.move), { priority: -1 });
 		actions.rotate.initKeybind(keybinds.fromDefinition(BlockEditor.keybinds.rotate), { priority: -1 });
 		actions.scale.initKeybind(keybinds.fromDefinition(BlockEditor.keybinds.scale), { priority: -1 });
+		actions.drag.initKeybind(keybinds.fromDefinition(BlockEditor.keybinds.drag), { priority: -1 });
+		actions.cancel.initKeybind(keybinds.fromDefinition(BlockEditor.keybinds.cancel), { priority: -1 });
+		actions.finish.initKeybind(keybinds.fromDefinition(BlockEditor.keybinds.finish), { priority: -1 });
 
 		actions.move.subCanExecuteFrom({ main: new ObservableValue(true) });
+		actions.drag.subCanExecuteFrom({ main: new ObservableValue(true) });
 		actions.rotate.subCanExecuteFrom({ main: new ObservableValue(true) });
 		actions.scale.subCanExecuteFrom({ main: new ObservableValue(true) });
 
@@ -842,6 +949,10 @@ export class BlockEditor extends Component {
 				.addButton("move", "18369400240")
 				.initializeSimpleTransform("BackgroundColor3")
 				.subscribeToAction(actions.move);
+			const drag = layer
+				.addButton("drag", "18369400240")
+				.initializeSimpleTransform("BackgroundColor3")
+				.subscribeToAction(actions.drag);
 			const rotate = layer
 				.addButton("rotate", "18369417777")
 				.initializeSimpleTransform("BackgroundColor3")
@@ -851,7 +962,7 @@ export class BlockEditor extends Component {
 				.initializeSimpleTransform("BackgroundColor3")
 				.subscribeToAction(actions.scale);
 
-			const btns = { move, rotate, scale };
+			const btns = { move, drag, rotate, scale };
 			this.event.subscribeObservable(
 				this.currentMode,
 				(mode) => {
@@ -866,17 +977,26 @@ export class BlockEditor extends Component {
 			);
 		}
 
-		this.editBlocks = blocks.map((b): EditingBlock => {
+		const editBlocks = blocks.map((b): EditingBlock => {
 			const origModel = blockList.blocks[BlockManager.manager.id.get(b)]!.model;
 			const scale = b.PrimaryPart!.Size.div(origModel.PrimaryPart!.Size);
+
+			const location = b.GetPivot();
 
 			return {
 				block: b,
 				origModel,
-				origLocation: b.GetPivot(),
+				origLocation: location,
 				origScale: scale,
+				baseLocation: location,
+				baseScale: scale,
 			};
 		});
+		this.editing = {
+			blocks: editBlocks,
+			previews: editBlocks.map((b) => SharedBuilding.preview(b.block, b.origModel)),
+			revision: 0,
+		};
 
 		const handles = ReplicatedStorage.Assets.Helpers.EditHandles.Clone();
 		handles.Parent = Interface.getPlayerGui();
@@ -894,14 +1014,26 @@ export class BlockEditor extends Component {
 
 				sb.SurfaceColor3 = visuals.surfaceColor;
 				sb.SurfaceTransparency = visuals.surfaceTransparency;
+
+				const look = config.visuals.editHandles;
+				for (const set of [handles.Move, handles.Scale]) {
+					set.XHandles.Color3 = look.x.color;
+					set.YHandles.Color3 = look.y.color;
+					set.ZHandles.Color3 = look.z.color;
+					set.XHandles.Transparency = look.transparency;
+					set.YHandles.Transparency = look.transparency;
+					set.ZHandles.Transparency = look.transparency;
+				}
+				handles.Rotate.ArcHandles.Transparency = look.transparency;
 			},
 			true,
 		);
 
 		const inBoundsError = new ObservableValue<string | undefined>(undefined);
 		this._errors.addSource(inBoundsError);
+		const isAdmin = PlayerRank.isAdminById(Players.LocalPlayer.UserId);
 		const updateHandlesInBounds = () => {
-			if (bounds.isBBInside(BB.fromPart(handles))) {
+			if (isAdmin || bounds.isBBInside(BB.fromPart(handles))) {
 				inBoundsError.set(undefined);
 			} else {
 				inBoundsError.set("Out of bounds");
@@ -933,25 +1065,15 @@ export class BlockEditor extends Component {
 			);
 		});
 
-		let prevCameraState: Enum.CameraType | undefined;
+		let letGo: (() => void) | undefined;
 		const grabCamera = () => {
 			LocalPlayer.getPlayerModule().GetControls().Disable();
-
-			const camera = Workspace.CurrentCamera;
-			if (!camera) return;
-
-			prevCameraState = camera.CameraType;
-			camera.CameraType = Enum.CameraType.Scriptable;
+			letGo ??= PerspectiveService.holdCamera();
 		};
 		const releaseCamera = () => {
 			LocalPlayer.getPlayerModule().GetControls().Enable();
-			if (!prevCameraState) return;
-
-			const camera = Workspace.CurrentCamera;
-			if (!camera) return;
-
-			camera.CameraType = prevCameraState;
-			prevCameraState = undefined;
+			letGo?.();
+			letGo = undefined;
 		};
 		this.onDisable(releaseCamera);
 
@@ -1000,14 +1122,27 @@ export class BlockEditor extends Component {
 			return Enum.ContextActionResult.Sink;
 		};
 
-		const bb = BB.fromModels(blocks, editMode === "global" ? CFrame.identity : undefined);
-		handles.PivotTo(bb.center);
-		handles.Size = bb.originalSize;
+		let bb: BB;
+		const alignHandles = () => {
+			bb = BB.fromModels(blocks, editMode.get() === "global" ? bounds.center.Rotation : undefined);
+			handles.PivotTo(bb.center);
+			handles.Size = bb.originalSize;
+		};
+		alignHandles();
 
 		const modes: { readonly [k in EditMode]: () => Component } = {
-			move: () => di.resolveForeignClass(MoveComponent, [handles, this.editBlocks, bb, this.moveGrid]),
-			rotate: () => di.resolveForeignClass(RotateComponent, [handles, this.editBlocks, bb, this.rotateGrid]),
-			scale: () => di.resolveForeignClass(ScaleComponent, [handles, this.editBlocks, bb, this.scaleGrid]),
+			move: () => di.resolveForeignClass(MoveComponent, [handles, this.editing, bb, this.moveGrid]),
+			drag: () =>
+				di.resolveForeignClass(DragComponent, [
+					handles,
+					this.editing,
+					bb,
+					this.moveGrid,
+					() => actions.finish.execute(),
+					() => actions.cancel.execute(),
+				]),
+			rotate: () => di.resolveForeignClass(RotateComponent, [handles, this.editing, bb, this.rotateGrid]),
+			scale: () => di.resolveForeignClass(ScaleComponent, [handles, this.editing, bb, this.scaleGrid]),
 		};
 
 		const container = this.parent(new ComponentChild<EditComponent>());
@@ -1016,6 +1151,19 @@ export class BlockEditor extends Component {
 			this._errors.addSource(child.error);
 		});
 		this.event.subscribeObservable(this.currentMode, (mode) => container.set(modes[mode]()), true);
+		this.event.subscribeObservable(editMode, () => {
+			for (const b of editBlocks) {
+				if (!b.block.PrimaryPart) continue;
+
+				b.baseLocation = b.block.GetPivot();
+				b.baseScale = b.block.PrimaryPart.Size.div(b.origModel.PrimaryPart!.Size);
+			}
+			this.editing.applied = undefined;
+
+			container.clear();
+			alignHandles();
+			container.set(modes[this.currentMode.get()]());
+		});
 	}
 
 	initializeGrids(grids: {
@@ -1032,19 +1180,31 @@ export class BlockEditor extends Component {
 		this.event.subscribeObservable(grids.scaleGrid, (grid) => this.scaleGrid.set(ScaleGrid.normal(grid)), true);
 	}
 
+	/** Goes up each time the blocks are put somewhere else */
+	getRevision(): number {
+		return this.editing.revision;
+	}
 	getUpdate(): readonly ClientBuildingTypes.EditBlockInfo[] {
-		return this.editBlocks.map((b): ClientBuildingTypes.EditBlockInfo => ({
-			instance: b.block,
-			origPosition: b.origLocation,
-			newPosition: b.block.GetPivot(),
-			origScale: b.origScale,
-			newScale: b.block.PrimaryPart!.Size.div(b.origModel.PrimaryPart!.Size),
-		}));
+		return this.editing.blocks
+			.filter((b) => b.block.PrimaryPart !== undefined)
+			.map((b): ClientBuildingTypes.EditBlockInfo => ({
+				instance: b.block,
+				origPosition: b.origLocation,
+				newPosition: b.block.GetPivot(),
+				origScale: b.origScale,
+				newScale: b.block.PrimaryPart!.Size.div(b.origModel.PrimaryPart!.Size),
+			}));
 	}
 
 	cancel() {
-		for (const { block, origModel, origLocation, origScale } of this.editBlocks) {
-			repositionOne(block, origModel, origLocation, origScale);
-		}
+		const { blocks, previews } = this.editing;
+		this.editing.applied = undefined;
+		this.editing.revision++;
+
+		SharedBuilding.movePreviews(
+			previews,
+			blocks.map((b) => b.origLocation),
+			blocks.map((b) => b.origScale),
+		);
 	}
 }

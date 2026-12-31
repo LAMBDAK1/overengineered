@@ -1,5 +1,7 @@
 import { Workspace } from "@rbxts/services";
+import { GameMaterials } from "engine/shared/data/Materials";
 import { InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
+import { ConfigSequences } from "shared/blockLogic/ConfigSequences";
 import { BlockCreation } from "shared/blocks/BlockCreation";
 import { BlockManager } from "shared/building/BlockManager";
 import { Sound } from "shared/Sound";
@@ -13,8 +15,7 @@ const definition = {
 	input: {
 		direction: {
 			displayName: "Direction",
-			tooltip:
-				"Each vector axis represents the direction and force of the each engine. Each axis is clamped between -100 and 100.",
+			tooltip: "Direction and force of each engine, from -100 to 100 on each axis.",
 			unit: "Vector3 unit",
 			types: {
 				vector3: {
@@ -33,6 +34,7 @@ const definition = {
 						min: 1,
 						max: 5,
 					},
+					sequence: "range",
 				},
 			},
 		},
@@ -41,6 +43,7 @@ const definition = {
 			types: {
 				color: {
 					config: Color3.fromRGB(255, 255, 255),
+					sequence: "curve",
 				},
 			},
 			connectorHidden: true,
@@ -48,7 +51,7 @@ const definition = {
 	},
 	output: {
 		maxpower: {
-			displayName: "Max Power (Newtons)",
+			displayName: "Max Power (Rowtons)",
 			tooltip: "A constant. Shows how much force each engine can output.",
 			types: ["number"],
 		},
@@ -132,13 +135,13 @@ class Logic extends InstanceBlockLogic<typeof definition, RCSEngineModel> {
 		const scale = blockScale.X * blockScale.Y * blockScale.Z;
 
 		const material = BlockManager.manager.material.get(this.instance);
-		const multiplier = math.max(1, math.round(new PhysicalProperties(material).Density / 2)) * scale;
+		const multiplier = math.max(1, math.round(GameMaterials.get(material).physics.density / 2)) * scale;
 
 		// Max power
 		this.maxPower = basePower * multiplier;
 		this.output.maxpower.set("number", this.maxPower);
 
-		let trailColor = definition.input.trailColor.types.color.config;
+		let trailColor = new ColorSequence(definition.input.trailColor.types.color.config);
 
 		// fixed for the block's life
 		const sqrtScale = math.sqrt(scale);
@@ -173,7 +176,7 @@ class Logic extends InstanceBlockLogic<typeof definition, RCSEngineModel> {
 					particle: emitter.Fire,
 					isEnabled: visualize,
 					acceleration: newParticleEmitterAcceleration,
-					color: trailColor,
+					colorSequence: trailColor,
 				});
 			}
 
@@ -224,18 +227,17 @@ class Logic extends InstanceBlockLogic<typeof definition, RCSEngineModel> {
 		});
 
 		this.onk(["trailLength"], ({ trailLength }) => {
-			const val = new NumberRange(trailLength * 0.15);
+			const range = ConfigSequences.toNumberRange(trailLength);
+			const val = new NumberRange(range.Min * 0.15, range.Max * 0.15);
 			for (const engine of this.engineData) {
 				engine.particleEmitter.Fire.Lifetime = val;
 			}
 		});
 
 		this.onkFirstInputs(["trailColor"], ({ trailColor: value }) => {
-			trailColor = value;
-
-			const val = new ColorSequence(value);
+			trailColor = ConfigSequences.toColorSequence(value);
 			for (const engine of this.engineData) {
-				engine.particleEmitter.Fire.Color = val;
+				engine.particleEmitter.Fire.Color = trailColor;
 			}
 		});
 
@@ -265,12 +267,37 @@ class Logic extends InstanceBlockLogic<typeof definition, RCSEngineModel> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("5 nozzles");
+	{
+		article.addHeader("Direction");
+		article.addBody(
+			"The engine has 5 nozzles. <b>Direction</b> is a vector, and each axis drives its own nozzles, from -100 to 100 percent.",
+		);
+		article.addBody(
+			"Positive X fires one nozzle and negative X another, and the same goes for Z. Y only fires one nozzle, for positive values; negative Y does nothing.",
+		);
+		article.addHeader("Force");
+		article.addBody(
+			"<b>Max Power</b> gives the force of one nozzle at 100 percent. Scaling the engine up raises it, and so does a material with a density of 3 or more.",
+		);
+	}
+	article.addPage("Trail");
+	{
+		article.addHeader("Trail length and color");
+		article.addBody(
+			"<b>Trail length</b> and <b>Trail color</b> only change how the exhaust looks. They do not change the force.",
+		);
+	}
+});
+
 export const RCSEngineBlock = {
 	...BlockCreation.defaults,
 	id: "rcsengine",
 	limitFamily: "engine",
 	displayName: "RCS Engine",
-	description: "Small rockets used to reorient a spacecraft, input vector correlates to each axis",
+	description: "Small rockets that turn a spacecraft, one input axis for each direction",
+	page,
 	limit: 50,
 	mirror: {
 		behaviour: "offset180",

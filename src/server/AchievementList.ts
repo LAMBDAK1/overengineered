@@ -1,71 +1,50 @@
-import { Players, RunService, Workspace } from "@rbxts/services";
+import { BadgeService, Players, RunService, Workspace } from "@rbxts/services";
+import { GameMaterials } from "engine/shared/data/Materials";
+import { Element } from "engine/shared/Element";
+import { ArgsSignal } from "engine/shared/event/Signal";
 import { Instances } from "engine/shared/fixes/Instances";
 import { MathUtils } from "engine/shared/fixes/MathUtils";
+import { Objects } from "engine/shared/fixes/Objects";
 import { Achievement } from "server/Achievement";
+import { LedDisplayServerLogic } from "server/blocks/logic/LedDisplayServerLogic";
+import { WheelBlockLogic } from "shared/blocks/blocks/grouped/WheelBlocks";
 import { WingBlocks } from "shared/blocks/blocks/grouped/WingsBlocks";
 import { LogicOverclockBlock } from "shared/blocks/blocks/LogicOverclockBlock";
-import { LuaCircuitBlock } from "shared/blocks/blocks/LuaCircuitBlock";
 import { MassSensorBlock } from "shared/blocks/blocks/MassSensorBlock";
+import { PublicEffects } from "shared/blocks/PublicEffects";
 import { BlockManager } from "shared/building/BlockManager";
 import { BuildingManager } from "shared/building/BuildingManager";
 import { SharedPlots } from "shared/building/SharedPlots";
+import { Courses } from "shared/Courses";
+import { getTriggerList } from "shared/CourseTriggers";
 import { GameDefinitions } from "shared/data/GameDefinitions";
+import { GameEnvironment } from "shared/data/GameEnvironment";
 import { Donations } from "shared/Donations";
+import { PerspectiveService } from "shared/PerspectiveService";
 import { CustomRemotes } from "shared/Remotes";
+import { TerrainDataInfo } from "shared/TerrainDataInfo";
 import { PartUtils } from "shared/utils/PartUtils";
-import type { BaseAchievementStats } from "server/Achievement";
+import type { GameMaterialId } from "engine/shared/data/Materials";
+import type { AchievementClass, BaseAchievementStats } from "server/Achievement";
 import type { PlayerDatabase } from "server/database/PlayerDatabase";
 import type { PlayModeController } from "server/modes/PlayModeController";
+import type { RideTimerController } from "server/RideTimerController";
 import type { ServerPlayerController } from "server/ServerPlayerController";
 import type { SpreadingFireController } from "server/SpreadingFireController";
+import type { CourseName } from "shared/Courses";
 import type { DonationController } from "shared/Donations";
 import type { FireEffect } from "shared/effects/FireEffect";
 import type { PlayerDataStorageRemotesBuilding } from "shared/remotes/PlayerDataRemotes";
 
-type TriggerInstances = Folder & Record<`trigger${number}`, BasePart>;
-
-const ws = Workspace as Workspace & {
-	Triggers: {
-		Centrifuge: TriggerInstances;
-		AmogusTrack: TriggerInstances;
-		AirRingsEasy: TriggerInstances;
-		AirRingsMedium: TriggerInstances;
-		AirRingsHard: TriggerInstances;
-		OvalTrack: TriggerInstances;
-	};
-	Map: Folder & {
-		Unloadables: Folder & {
-			"Space Objects": {
-				Banana: Model;
-				UFO: Model;
-			};
-			Destructibles: Folder;
-		};
-	};
-};
-
-const _triggers = ws.Triggers;
+const mapObject = <T extends Instance>(...path: string[]) =>
+	Instances.findChild<T>(Workspace, "Map", "Unloadables", ...path);
 
 //make triggers invisible on run
-for (const f of Workspace.FindFirstChild("Triggers")!.GetChildren()) {
+for (const f of Workspace.FindFirstChild("Triggers")?.GetChildren() ?? []) {
 	f.GetChildren().forEach((v) => ((v as BasePart).Transparency = 1));
 }
 
-// DO NOT CHANGE! RETURNS SORTED ARRAY!
-const getTriggerList = (n: keyof typeof _triggers) => {
-	const tgs = _triggers[n];
-	const rawlist = tgs.GetChildren() as (BasePart | UnionOperation)[];
-	const list = [];
-	for (let i = 0; i < rawlist.size(); i++) {
-		const v = tgs.FindFirstChild(`trigger${i}`);
-		if (!v) throw `Trigger init error: "trigger${i}" not found in triggers of ${n}`;
-		list[i] = v as BasePart | UnionOperation;
-	}
-
-	const record: Record<`trigger${number}`, BasePart> = {};
-	list.forEach((v) => (record[v.Name as `trigger${number}`] = v));
-	return $tuple(list, record);
-};
+const hasCourse = (n: CourseName) => getTriggerList(Courses[n].folder) !== undefined;
 
 /*
 	PLEASE DO NOT SPOIL THE ACHIEVEMENTS FOR OTHER PLAYERS!!!
@@ -90,7 +69,7 @@ class AchievementWelcome extends Achievement {
 			id: "WELCOME",
 			name: `Hello World!`,
 			description: `Welcome to OverEngineered!`,
-			imageID: "78364064019512",
+			imageID: "86716823764445",
 		});
 
 		this.onEnable(() => this.set({ completed: true }));
@@ -125,11 +104,13 @@ class AchievementTheIssue extends Achievement {
 		super(player, {
 			id: "THE_ISSUE",
 			name: "DMCA abuse",
-			description: "Now go to our community server and read #the-issue channel",
+			description: "A long winded tale of legal troubles",
 			hidden: true,
 			imageID: "76517691012059",
 		});
 
+		// fixme: unobtainable once platform-integrated chat is enabled (required from May 2027), which leaves Chatted
+		// unsupported and message text unreadable
 		this.event.subscribe(player.Chatted, (msg, recv) => {
 			if (recv) return;
 			this.set({ completed: msg.fullLower().contains("plane crazy") });
@@ -137,19 +118,57 @@ class AchievementTheIssue extends Achievement {
 	}
 }
 
+/** The released game opened on 2026-05-02 (00:00 UTC); anything saved before then came from the previous game */
+const RELEASE_UNIX = 1777680000;
+/** Beta and Pre-Beta, awarded by the original game (universe 5912710468, since deleted) */
+const oldGameBadges = [660085287868968, 2652394288127295];
+
 @injectable
-class AchievementLuaCircuitObtained extends Achievement {
+class AchievementReturning extends Achievement {
 	constructor(@inject player: Player, @inject playerDatabase: PlayerDatabase) {
 		super(player, {
-			id: "LUA_CIRCUIT",
-			name: "Oh yeah, it's big brain time",
-			description: `Obtain ${LuaCircuitBlock.displayName} by joining our community server and following instructions there.`,
-			imageID: "93831558669845",
+			id: "OVERENGINEERED_PLAYER",
+			name: "Long Time No See",
+			description: "Welcome home, OverEngineerer",
+			hidden: true,
+			imageID: "10993876141",
 		});
 
 		this.onEnable(() => {
-			const limits = playerDatabase.get(player.UserId).blocks;
-			this.set({ completed: limits?.[LuaCircuitBlock.id] !== undefined });
+			const row = playerDatabase.get(player.UserId);
+			const savedBefore = (row.slots ?? []).any(
+				(slot) => slot.saveTime !== undefined && slot.saveTime > 0 && slot.saveTime / 1000 < RELEASE_UNIX,
+			);
+			const completedBefore = Objects.values(row.achievements ?? {}).any(
+				(a) => a.completionDateUnix !== undefined && a.completionDateUnix < RELEASE_UNIX,
+			);
+			if (savedBefore || completedBefore) {
+				this.set({ completed: true });
+				return;
+			}
+
+			// a player in the server can be checked for any experience's badges (Creator Docs, BadgeService)
+			task.spawn(() => {
+				const hasOldBadge = oldGameBadges.any((badge) => {
+					const [ok, owned] = pcall(() => BadgeService.UserHasBadgeAsync(player.UserId, badge));
+					return ok && owned;
+				});
+				if (!this.isEnabled()) return;
+				if (hasOldBadge) this.set({ completed: true });
+			});
+		});
+	}
+}
+
+// completed by the bot's grantAchievement command once /verify links the account
+@injectable
+class AchievementVerified extends Achievement {
+	constructor(@inject player: Player) {
+		super(player, {
+			id: "VERIFIED",
+			name: "Oh yeah, it's big brain time",
+			description: "Link your Roblox account in our community server with /verify.",
+			imageID: "93831558669845",
 		});
 	}
 }
@@ -171,7 +190,7 @@ abstract class AchievementPlaytime extends Achievement<{ seconds_spent: number }
 		this.onEnable(() => {
 			// getData will return 0 or undefined if run before enable
 			let seconds_spent = this.getData()?.seconds_spent ?? 0;
-			this.event.subscribe(RunService.PostSimulation, (delta) => {
+			this.event.subscribe(Achievement.sampled, (delta) => {
 				seconds_spent += delta;
 				this.set({ progress: seconds_spent, seconds_spent });
 			});
@@ -338,60 +357,6 @@ class AchievementWingScale extends Achievement<{}> {
 }
 
 @injectable
-class AchievementScaleAnything extends Achievement {
-	constructor(@inject player: Player, @inject plots: SharedPlots, @inject plot: PlayerDataStorageRemotesBuilding) {
-		super(player, {
-			id: "SCALE_ANYTHING",
-			name: `A whole new world of possibilities!`,
-			description: `Think outside of the box? Why not just resize the box!`,
-			imageID: "92568083216760",
-		});
-
-		if (!plot) return;
-		this.event.subscribe(plot.editBlocks.processed, (player, a) => {
-			const id = plots.getPlotComponent(a.plot).ownerId.get();
-			if (!id) return;
-
-			const p = Players.GetPlayerByUserId(id);
-			if (p !== player) return;
-
-			let scaled = false;
-			for (const block of a.blocks) {
-				const scl = BlockManager.getBlockDataByBlockModel(block.instance).scale ?? Vector3.one;
-				if (scl !== Vector3.one) {
-					scaled = true;
-					break;
-				}
-			}
-			this.set({ completed: scaled });
-		});
-	}
-}
-
-@injectable
-class AchievementClearPlot extends Achievement {
-	constructor(@inject player: Player, @inject plots: SharedPlots, @inject plot: PlayerDataStorageRemotesBuilding) {
-		super(player, {
-			id: "CLEAR_PLOT",
-			name: `Back to the Drawing Board`,
-			description: `A monkey cannot reach space by climbing progressively taller trees`,
-			imageID: "12539349041",
-		});
-
-		if (!plot) return;
-		this.event.subscribe(plot.deleteBlocks.processed, (player, a) => {
-			const id = plots.getPlotComponent(a.plot).ownerId.get();
-			if (!id) return;
-
-			const p = Players.GetPlayerByUserId(id);
-			if (p !== player) return;
-
-			if (a.blocks === "all") this.set({ completed: true });
-		});
-	}
-}
-
-@injectable
 class AchievementColliderTool extends Achievement {
 	constructor(@inject player: Player, @inject plots: SharedPlots, @inject plot: PlayerDataStorageRemotesBuilding) {
 		super(player, {
@@ -450,7 +415,7 @@ class AchievementInvisibleBox extends Achievement {
 		super(player, {
 			id: "INVISIBLE_BOX",
 			name: `INVISIBLE... INVISIBLE...`,
-			description: `Will you say my name, has the memory gone? are you feeling numb? Or have I become INVISIBLE?`,
+			description: "Has the memory gone? Are you feeling numb? Or have I become INVISIBLE?",
 			hidden: true,
 			imageID: "134462992139717",
 		});
@@ -464,7 +429,7 @@ class AchievementInvisibleBox extends Achievement {
 			if (p !== player) return;
 
 			if (a.color?.alpha !== 0) return;
-			if (a.material !== Enum.Material.Cardboard) return;
+			if (a.material !== GameMaterials.of(Enum.Material.Cardboard)) return;
 			this.set({ completed: true });
 		});
 	}
@@ -483,8 +448,8 @@ abstract class AchievementHeightRecord extends Achievement<{ height_record: numb
 
 		this.onEnable(() => {
 			let height_record = this.getData()?.height_record ?? 0;
-			this.event.subscribe(RunService.PostSimulation, () => {
-				const character = player.Character?.PrimaryPart;
+			this.event.subscribe(Achievement.sampled, () => {
+				const character = PerspectiveService.rootOf(player);
 				if (!character) return;
 
 				height_record = math.max(character.Position.Y - GameDefinitions.HEIGHT_OFFSET, height_record);
@@ -522,6 +487,40 @@ class AchievementHeightRecord500k extends AchievementHeightRecord {
 	}
 }
 
+@injectable
+class AchievementFallenStar extends Achievement {
+	constructor(@inject player: Player) {
+		super(player, {
+			id: "FALLEN_STAR",
+			name: "Fallen Star",
+			description: "Fall from space to below 100 studs",
+			imageID: "105060915517150", // fixme: the height records' image as a placeholder
+		});
+
+		let modes: PlayModeController | undefined;
+		this.$onInjectAuto((playModeController: PlayModeController) => (modes = playModeController));
+
+		this.onEnable(() => {
+			// only a fall made in ride mode throughout: a respawn or a build mode teleport to the plot is not a descent
+			let fromSpace = false;
+			this.event.subscribe(player.CharacterAdded, () => (fromSpace = false));
+			this.event.subscribe(Achievement.sampled, () => {
+				if (modes?.getPlayerMode(player) !== "ride") {
+					fromSpace = false;
+					return;
+				}
+
+				const character = PerspectiveService.rootOf(player);
+				if (!character) return;
+
+				const height = character.Position.Y - GameDefinitions.HEIGHT_OFFSET;
+				if (height >= GameEnvironment.ZeroGravityHeight) fromSpace = true;
+				else if (fromSpace && height < 100) this.set({ completed: true });
+			});
+		});
+	}
+}
+
 abstract class AchievementSpeedRecord extends Achievement<{ time_record: number }> {
 	constructor(player: Player, name: string, targetSpeed: number, hidden = false) {
 		super(player, {
@@ -537,8 +536,8 @@ abstract class AchievementSpeedRecord extends Achievement<{ time_record: number 
 		this.onEnable(() => {
 			let counter = 0;
 			let time_record = this.getData()?.time_record ?? 0;
-			this.event.subscribe(RunService.PostSimulation, (delta) => {
-				const character = player.Character?.PrimaryPart;
+			this.event.subscribe(Achievement.sampled, (delta) => {
+				const character = PerspectiveService.rootOf(player);
 				if (!character) return (counter = 0);
 
 				//exclude Y axis becuase it can be abused by helium and other things
@@ -604,8 +603,8 @@ abstract class AchievementRotationalSpeedRecord extends Achievement<{ time_recor
 		this.onEnable(() => {
 			let counter = 0;
 			let time_record = this.getData()?.time_record ?? 0;
-			this.event.subscribe(RunService.PostSimulation, (delta) => {
-				const character = player.Character?.PrimaryPart;
+			this.event.subscribe(Achievement.sampled, (delta) => {
+				const character = PerspectiveService.rootOf(player);
 				if (!character) return (counter = 0);
 				const speed = character.AssemblyAngularVelocity.Magnitude;
 
@@ -657,6 +656,34 @@ class AchievementCatchOnFire extends Achievement {
 		});
 
 		this.event.subscribe(fireffect.event.s2c.sent, (_, args) => {
+			const owner = plots.tryGetPlotComponentByDescendant(args.part)?.ownerId?.get();
+			if (!owner) return;
+
+			this.set({ completed: owner === player.UserId });
+		});
+	}
+}
+
+@injectable
+class AchievementWheelOnFire extends Achievement {
+	constructor(
+		@inject player: Player,
+		@inject fireffect: FireEffect,
+		@inject plots: SharedPlots,
+		@inject blockList: BlockList,
+	) {
+		super(player, {
+			id: "WHEEL_ON_FIRE",
+			name: "Wheels of Fire",
+			description: "Took blazing the trail too literally",
+			imageID: "89747760666734",
+		});
+
+		this.event.subscribe(fireffect.event.s2c.sent, (_, args) => {
+			const id = BlockManager.getBlockDataByPart(args.part)?.id;
+			// only complete wheels + tires, rims excluded
+			if (!id || blockList.blocks[id]?.logic?.ctor !== WheelBlockLogic) return;
+
 			const owner = plots.tryGetPlotComponentByDescendant(args.part)?.ownerId?.get();
 			if (!owner) return;
 
@@ -734,50 +761,22 @@ class AchievementOverclock extends Achievement {
 	}
 }
 
-abstract class AchievementCheckpoints extends Achievement<{ checkpoints_finished: string[] }> {
+/** Completed by a run of one of the courses without corner cuts, finished within `seconds` when there is a limit */
+abstract class AchievementCourseRun extends Achievement {
 	constructor(
 		player: Player,
-		playModeController: PlayModeController,
+		rideTimer: RideTimerController,
 		data: BaseAchievementStats,
-		triggerGroup: keyof typeof _triggers,
+		seconds: number | undefined,
+		course: CourseName,
 	) {
 		super(player, data);
 
-		this.onEnable(() => {
-			const checkpoints_finished = new Set(this.getData()?.checkpoints_finished ?? []);
-			const hitSequence: (BasePart | undefined)[] = [];
-			const [triggersList, triggersRecord] = getTriggerList(triggerGroup);
-			const listLen = triggersList.size();
-			for (let i = 0; i < listLen; i++) {
-				const t = triggersList[i];
+		this.event.subscribe(rideTimer.finished, (runner, finished, ms, cuts) => {
+			if (runner !== player || finished !== course || cuts > 0) return;
+			if (seconds !== undefined && ms > seconds * 1000) return;
 
-				this.event.subscribe(t.Touched, (inst) => {
-					//get player's mode
-					// yes it DOESN'T actually check if player is in their own vehicle
-					// but it doesn't matter because player doesn't know it
-					if (playModeController.getPlayerMode(player) !== "ride") return;
-
-					//check if part touched is player's
-					if (inst.Parent !== player.Character) return;
-
-					//add timeout to the trigger
-					hitSequence[i] = t;
-					checkpoints_finished.add(t.Name);
-
-					//check if all triggered
-					let allTriggered = true;
-					for (let j = 0; j < listLen; j++) {
-						const tr = hitSequence[j];
-
-						if (tr === undefined) {
-							allTriggered = false;
-							break;
-						}
-					}
-
-					this.set({ completed: allTriggered, checkpoints_finished: [...checkpoints_finished] });
-				});
-			}
+			this.set({ completed: true });
 		});
 	}
 }
@@ -785,390 +784,351 @@ abstract class AchievementCheckpoints extends Achievement<{ checkpoints_finished
 //may be will be used some day
 const getExtremesOfArray = (arr: number[]): LuaTuple<[number, number]> => $tuple(math.min(...arr), math.max(...arr));
 
-abstract class AchievementCheckpointsWithTimeout extends Achievement {
-	constructor(
-		player: Player,
-		playModeController: PlayModeController,
-		data: BaseAchievementStats,
-		timeout_seconds: number,
-		triggerGroup: keyof typeof _triggers,
-	) {
-		super(player, data);
+@injectable
+class AchievementAirRingsEasy extends AchievementCourseRun {
+	static readonly available = () => hasCourse("AirRingsEasy");
 
-		const hitSequence: (BasePart | undefined)[] = [];
-		const [triggersList, triggersRecord] = getTriggerList(triggerGroup);
-		const listLen = triggersList.size();
-		for (let i = 0; i < listLen; i++) {
-			const t = triggersList[i];
-
-			//I believe it to be kinda clever actually
-			let thread: thread;
-			this.event.subscribe(t.Touched, (inst) => {
-				//get player's mode
-				// yes it DOESN'T actually check if player is in their own vehicle
-				// but it doesn't matter because player doesn't know it
-				if (playModeController.getPlayerMode(player) !== "ride") return;
-
-				//check if part touched is player's
-				if (inst.Parent !== player.Character) return;
-
-				//add timeout to the trigger
-				hitSequence[i] = t;
-				if (thread) task.cancel(thread);
-				thread = task.delay(timeout_seconds, () => (hitSequence[i] = undefined));
-
-				//check if all triggered
-				let allTriggered = true;
-				for (let j = 0; j < listLen; j++) {
-					const tr = hitSequence[j];
-					if (tr === undefined) {
-						allTriggered = false;
-						break;
-					}
-				}
-
-				this.set({ completed: allTriggered });
-			});
-		}
-	}
-}
-
-abstract class AchievementCentrifuge extends AchievementCheckpointsWithTimeout {
-	constructor(
-		player: Player,
-		playModeController: PlayModeController,
-		name: string,
-		timeout_seconds: number,
-		hidden = false,
-	) {
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
 		super(
 			player,
-			playModeController,
-			{
-				id: `CENTRIFUGE_TARGET_${timeout_seconds}`,
-				name,
-				description: `Make a lap in the Centrifuge in ${timeout_seconds} seconds or less`,
-				hidden,
-				imageID: "109486075173347",
-			},
-			timeout_seconds,
-			"Centrifuge",
-		);
-	}
-}
-
-@injectable
-class AchievementCentrifuge30seconds extends AchievementCentrifuge {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, `30 Seconds or Less`, 30);
-	}
-}
-
-@injectable
-class AchievementCentrifuge20seconds extends AchievementCentrifuge {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, `Now We're Cooking with Gas!`, 20);
-	}
-}
-
-@injectable
-class AchievementCentrifuge10seconds extends AchievementCentrifuge {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, `Right round like a record, baby`, 10);
-	}
-}
-
-@injectable
-class AchievementCentrifuge5seconds extends AchievementCentrifuge {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, `KA-CHOW`, 5, true);
-	}
-}
-
-abstract class AchievementAmogusTrack extends AchievementCheckpointsWithTimeout {
-	constructor(
-		player: Player,
-		playModeController: PlayModeController,
-		timeout_seconds: number,
-		name: string,
-		hidden = false,
-		description = `Make a lap on the race track in ${timeout_seconds} seconds or less. No shortcuts.`,
-	) {
-		super(
-			player,
-			playModeController,
-			{
-				id: `RACE_TRACK_TARGET_${timeout_seconds}`,
-				name,
-				description,
-				hidden,
-				imageID: "103876818849553",
-			},
-			timeout_seconds,
-			"AmogusTrack",
-		);
-	}
-}
-
-@injectable
-class AchievementAmogusTrack20seconds extends AchievementAmogusTrack {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, 20, `Minimum Viable Product`, false, `Just running a lap is a solution too`);
-	}
-}
-
-@injectable
-class AchievementAmogusTrack15seconds extends AchievementAmogusTrack {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, 15, `Circuit Breaker`);
-	}
-}
-
-@injectable
-class AchievementAmogusTrack10seconds extends AchievementAmogusTrack {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, 10, `TAS Bot Approved`);
-	}
-}
-
-abstract class AchievementOvalTrack extends AchievementCheckpointsWithTimeout {
-	constructor(
-		player: Player,
-		playModeController: PlayModeController,
-		timeout_seconds: number,
-		name: string,
-		description = `Make a lap on the Oval race track in ${timeout_seconds} seconds or less. No shortcuts.`,
-	) {
-		super(
-			player,
-			playModeController,
-			{
-				id: `RACE_TRACK_OVALS_TARGET_${timeout_seconds}`,
-				name,
-				description,
-				imageID: "127597860492025",
-			},
-			timeout_seconds,
-			"OvalTrack",
-		);
-	}
-}
-
-@injectable
-class AchievementOvalTrack20seconds extends AchievementOvalTrack {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, 20, `First Lap`);
-	}
-}
-
-@injectable
-class AchievementOvalTrack15seconds extends AchievementOvalTrack {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, 15, `Qualifying Lap`);
-	}
-}
-
-@injectable
-class AchievementOvalTrack10seconds extends AchievementOvalTrack {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(player, playModeController, 10, `Grind Prix`);
-	}
-}
-
-@injectable
-class AchievementAirRingsEasy extends AchievementCheckpoints {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
-		super(
-			player,
-			playModeController,
+			rideTimer,
 			{
 				id: `AIR_COURSE_EASY`,
 				name: "Flight School Graduate",
 				description: `Finish easy difficulty air course`,
 				imageID: "101267722343574",
 			},
+			undefined,
 			"AirRingsEasy",
 		);
 	}
 }
 
 @injectable
-class AchievementAirRingsMedium extends AchievementCheckpointsWithTimeout {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
+class AchievementRacetrack extends AchievementCourseRun {
+	static readonly available = () => hasCourse("Racetrack");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
 		super(
 			player,
-			playModeController,
+			rideTimer,
 			{
-				id: `AIR_COURSE_MEDIUM`,
-				name: "Through John's Heart",
-				description: `Finish medium difficulty air course in 25 seconds or less`,
-				imageID: "101267722343574",
+				id: "COURSE_RACETRACK",
+				name: "Checkered Flag",
+				description: "Finish the Race Track without cutting a corner",
+				imageID: "103876818849553",
 			},
-			25,
-			"AirRingsMedium",
+			undefined,
+			"Racetrack",
 		);
 	}
 }
 
 @injectable
-class AchievementAirRingsHard extends AchievementCheckpointsWithTimeout {
-	constructor(@inject player: Player, @inject playModeController: PlayModeController) {
+class AchievementRacetrack2m extends AchievementCourseRun {
+	static readonly available = () => hasCourse("Racetrack");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
 		super(
 			player,
-			playModeController,
+			rideTimer,
 			{
-				id: `AIR_COURSE_HARD`,
-				name: "No Room for Error",
-				description: `Finish intentionally hard air course in 60 seconds or less.. Designed to test player's skills in engineering and piloting.`,
-				imageID: "101267722343574",
+				id: "COURSE_RACETRACK_120",
+				name: "Finding the Line",
+				description: "Finish the Race Track cleanly in 2 minutes or less",
+				imageID: "103876818849553",
 			},
-			60,
-			"AirRingsHard",
+			120,
+			"Racetrack",
 		);
 	}
 }
 
-abstract class AchievementFindGetNearObject extends Achievement {
-	constructor(
-		player: Player,
-		data: BaseAchievementStats,
-		targetObject: BasePart | UnionOperation | undefined,
-		activationDistance: number,
-	) {
-		super(player, data);
+@injectable
+class AchievementRacetrack1m30 extends AchievementCourseRun {
+	static readonly available = () => hasCourse("Racetrack");
 
-		let counter = 0;
-		this.event.subscribe(RunService.PostSimulation, (delta) => {
-			const character = player.Character?.PrimaryPart;
-
-			if (!character || !targetObject) {
-				counter = 0;
-				return;
-			}
-
-			// same result, purposefully separated conditions
-			if (character.Position.sub(targetObject.Position).Magnitude > activationDistance) {
-				counter = 0;
-				return;
-			}
-
-			counter += delta;
-
-			this.set({ progress: counter });
-		});
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
+		super(
+			player,
+			rideTimer,
+			{
+				id: "COURSE_RACETRACK_90",
+				name: "Purple Sector",
+				description: "Finish the Race Track cleanly in 1 minute 30 or less",
+				imageID: "103876818849553",
+			},
+			90,
+			"Racetrack",
+		);
 	}
 }
 
 @injectable
-class AchievementFindBanana extends AchievementFindGetNearObject {
-	constructor(@inject player: Player) {
+class AchievementRacetrack1m04 extends AchievementCourseRun {
+	static readonly available = () => hasCourse("Racetrack");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
 		super(
 			player,
+			rideTimer,
 			{
-				id: "FIND_BANANA",
-				name: "Completely bananas!",
-				description: "Find the banana!",
+				id: "COURSE_RACETRACK_64",
+				name: "Track Record",
+				description: "Finish the Race Track cleanly in 1:04.391 or less",
 				hidden: true,
-				max: 4,
-				imageID: "132805406903978",
+				imageID: "103876818849553",
 			},
-			ws.Map.Unloadables["Space Objects"].Banana.PrimaryPart,
-			40,
+			64.391,
+			"Racetrack",
 		);
 	}
 }
 
 @injectable
-class AchievementFindUFO extends AchievementFindGetNearObject {
-	constructor(@inject player: Player) {
+class AchievementTurnpikeUp extends AchievementCourseRun {
+	static readonly available = () => hasCourse("TurnpikeUp");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
 		super(
 			player,
+			rideTimer,
 			{
-				id: "FIND_UFO",
-				name: "I Want to Believe!",
-				description: "Find the UFO!",
-				hidden: true,
-				max: 4,
-				imageID: "110520480308001",
+				id: "COURSE_TURNPIKE_UP",
+				name: "Uphill Battle",
+				description: "Finish Turnpike Uphill without cutting a corner",
+				imageID: "103876818849553",
 			},
-			ws.Map.Unloadables["Space Objects"].UFO.PrimaryPart,
-			150,
+			undefined,
+			"TurnpikeUp",
 		);
 	}
 }
 
-// I would not be surprised if the name gets changed (I couldent think of anything else that fits)
 @injectable
-class BonkBonkByeBye extends Achievement {
+class AchievementTurnpikeDown extends AchievementCourseRun {
+	static readonly available = () => hasCourse("TurnpikeDown");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
+		super(
+			player,
+			rideTimer,
+			{
+				id: "COURSE_TURNPIKE_DOWN",
+				name: "All Downhill from Here",
+				description: "Finish Turnpike Downhill without cutting a corner",
+				imageID: "103876818849553",
+			},
+			undefined,
+			"TurnpikeDown",
+		);
+	}
+}
+
+@injectable
+class AchievementTurnpikeUp4m extends AchievementCourseRun {
+	static readonly available = () => hasCourse("TurnpikeUp");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
+		super(
+			player,
+			rideTimer,
+			{
+				id: "COURSE_TURNPIKE_UP_240",
+				name: "Express Lane",
+				description: "Finish Turnpike Uphill cleanly in 4 minutes or less",
+				imageID: "103876818849553",
+			},
+			240,
+			"TurnpikeUp",
+		);
+	}
+}
+
+@injectable
+class AchievementTurnpikeUp3m extends AchievementCourseRun {
+	static readonly available = () => hasCourse("TurnpikeUp");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
+		super(
+			player,
+			rideTimer,
+			{
+				id: "COURSE_TURNPIKE_UP_180",
+				name: "No Speed Limit",
+				description: "Finish Turnpike Uphill cleanly in 3 minutes or less",
+				imageID: "103876818849553",
+			},
+			180,
+			"TurnpikeUp",
+		);
+	}
+}
+
+@injectable
+class AchievementTougeUp extends AchievementCourseRun {
+	static readonly available = () => hasCourse("TougeUp");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
+		super(
+			player,
+			rideTimer,
+			{
+				id: "COURSE_TOUGE_UP",
+				name: "Mountain Goat",
+				description: "Finish Touge Uphill without cutting a corner",
+				imageID: "103876818849553",
+			},
+			undefined,
+			"TougeUp",
+		);
+	}
+}
+
+@injectable
+class AchievementTougeDown extends AchievementCourseRun {
+	static readonly available = () => hasCourse("TougeDown");
+
+	constructor(@inject player: Player, @inject rideTimer: RideTimerController) {
+		super(
+			player,
+			rideTimer,
+			{
+				id: "COURSE_TOUGE_DOWN",
+				name: "Tofu Delivery",
+				description: "Finish Touge Downhill without cutting a corner",
+				imageID: "103876818849553",
+			},
+			undefined,
+			"TougeDown",
+		);
+	}
+}
+
+const findCee = () => mapObject<Model>("Cargo Port", "Props", "Cee");
+
+const CEE_HOME_RADIUS = 20; // studs
+const CEE_FALLEN_HEIGHT = 1; // studs below where Cee stands; a shove along the ledge lowers them by about half
+/** Cee is only watched this long after a touch, and from leaving the crane until put back */
+const CEE_WATCH_SECONDS = 3;
+const CEE_FLOAT_HEIGHT = 3; // studs, a swimmer's root part stays above the surface
+const CEE_WET_SECONDS = 5;
+const CEE_SCREAM_ID = "rbxassetid://114649226298771";
+/** The last of the three screams in the audio, in seconds */
+const CEE_SCREAM_REGION = new NumberRange(6.1, 8.1);
+const CEE_SCREAM_FULL_VOLUME = 60; // studs
+/** Until Cee is put back after leaving the crane without reaching the water: destroyed, carried off or on the quay */
+const CEE_LOST_SECONDS = 30;
+
+/** Fired with the player who touched Cee last, themselves or with their build, once Cee is in the water */
+let ceeSplashed: ArgsSignal<[player: Player]> | undefined;
+/** Starts watching Cee on the first call; one for the whole server, as every player pushes the same one */
+const watchCee = (): ArgsSignal<[player: Player]> => {
+	if (ceeSplashed) return ceeSplashed;
+
+	const splashed = (ceeSplashed = new ArgsSignal<[player: Player]>());
+	let cee = findCee()!;
+	const template = cee.Clone();
+	const props = cee.Parent;
+	const home = cee.PrimaryPart!.Position;
+
+	let lastTouch: Player | undefined;
+	let lastTouchAt = 0;
+	let watching: RBXScriptConnection | undefined;
+	let secondsAway = 0;
+	let wet = false;
+	let screamed = false;
+	let scream: Sound | undefined;
+
+	const listen = () => {
+		for (const part of cee.GetDescendants()) {
+			if (!part.IsA("BasePart")) continue;
+
+			part.Touched.Connect((hit) => {
+				if (wet) return;
+
+				const block = BlockManager.tryGetBlockModelByPart(hit);
+				const owner = block && PublicEffects.ownerOf(block);
+				const character = hit.FindFirstAncestorWhichIsA("Model");
+				const player =
+					(owner !== undefined ? Players.GetPlayerByUserId(owner) : undefined) ??
+					(character && Players.GetPlayerFromCharacter(character));
+				if (!player) return;
+
+				lastTouch = player;
+				lastTouchAt = os.clock();
+				// made on the first touch rather than the fall, so every client has loaded the audio by then
+				scream ??= Element.create("Sound", {
+					SoundId: CEE_SCREAM_ID,
+					PlaybackRegionsEnabled: true,
+					PlaybackRegion: CEE_SCREAM_REGION,
+					Volume: 1,
+					RollOffMinDistance: CEE_SCREAM_FULL_VOLUME,
+					Parent: cee.PrimaryPart,
+				});
+				watching ??= RunService.PostSimulation.Connect(watch);
+			});
+		}
+	};
+
+	const watch = (delta: number) => {
+		const root = cee.PrimaryPart;
+		const position = root?.Position;
+		if (!screamed && root && root.Position.Y < home.Y - CEE_FALLEN_HEIGHT) {
+			screamed = true;
+			scream?.Play();
+		}
+		if (!screamed && position && position.sub(home).Magnitude < CEE_HOME_RADIUS) {
+			secondsAway = 0;
+			if (os.clock() - lastTouchAt < CEE_WATCH_SECONDS) return;
+
+			watching?.Disconnect();
+			watching = undefined;
+			return;
+		}
+
+		secondsAway += delta;
+		if (!wet && position && position.Y < TerrainDataInfo.waterLevel + CEE_FLOAT_HEIGHT) {
+			wet = true;
+			secondsAway = 0;
+			if (lastTouch?.Parent) splashed.Fire(lastTouch);
+		}
+		if (secondsAway < (wet ? CEE_WET_SECONDS : CEE_LOST_SECONDS)) return;
+
+		watching?.Disconnect();
+		watching = undefined;
+		cee.Destroy();
+		cee = template.Clone();
+		cee.Parent = props;
+		lastTouch = undefined;
+		secondsAway = 0;
+		wet = false;
+		screamed = false;
+		scream = undefined;
+		listen();
+	};
+	listen();
+
+	return splashed;
+};
+
+@injectable
+class AchievementPushCee extends Achievement {
+	static readonly available = () => ceeSplashed !== undefined || findCee() !== undefined;
+
 	constructor(@inject player: Player) {
 		super(player, {
-			id: "MAXWELL_BONK",
-			name: "Cat-astrophe",
-			description: "Knock Maxwell off Big John, how rude >:(",
-			imageID: "136757634650350",
+			id: "CEE_SPLASH",
+			name: "Lost at Cee",
+			description: "Push Cee off the port crane into the water, how rude >:(",
+			imageID: "137225554885751",
 			hidden: true,
 		});
 
-		// Maxwell not important enough for a capital name???
-		const maxwell = Instances.findChild(ws.Map.Unloadables, "Big John", "maxwell") as MeshPart;
-		if (!maxwell) return;
-
-		// keep track of the last player that touched maxwell
-		let maxtag = maxwell.FindFirstChild("MaxwellPlayerTag") as IntValue;
-		if (!maxtag) {
-			// create it
-			maxtag = new Instance("IntValue");
-			maxtag.Parent = maxwell;
-		}
-
-		maxwell.Touched.Connect((hitPart) => {
-			const character = hitPart.FindFirstAncestorWhichIsA("Model");
-			if (!character) return;
-			const plr = Players.GetPlayerFromCharacter(character);
-			// check if player exists
-			if (plr && plr.UserId === player.UserId) {
-				maxtag.Value = plr.UserId;
-			}
+		this.event.subscribe(watchCee(), (pusher) => {
+			if (pusher !== player) return;
+			this.set({ completed: true });
 		});
-
-		this.event.subscribe(RunService.PostSimulation, () => {
-			if (!maxwell) return;
-
-			// this is how the game triggers *the screaming*
-			// (slightly increased to make sure its falling)
-			if (maxwell.AssemblyLinearVelocity.Magnitude > 20) {
-				if (maxtag.Value !== player.UserId) return;
-				this.set({ completed: true });
-			}
-		});
-	}
-}
-
-@injectable
-class AchievementBreakSomething extends Achievement {
-	constructor(@inject player: Player) {
-		super(player, {
-			id: "BREAK_MAP_DESTRUCTABLE",
-			name: "Breaking Change",
-			description: "Break a hydrant or something, or be near when it happens",
-			imageID: "79485719904367",
-		});
-
-		const activationDistance = 15;
-		for (const o of ws.Map.Unloadables.Destructibles.GetChildren()) {
-			if (o.Name !== "Fire Hydrant") continue;
-			const obj = o as Model & {
-				Main: BasePart & {
-					TriggeredSound: Sound;
-				};
-			};
-
-			this.event.subscribe(obj.Main.TriggeredSound.Played, () => {
-				const character = player.Character?.PrimaryPart;
-				if (!character) return;
-				this.set({ completed: character.Position.sub(obj.Main.Position).Magnitude < activationDistance });
-			});
-		}
 	}
 }
 
@@ -1227,9 +1187,9 @@ abstract class AchievementBlocksPlacedPlaceholder extends Achievement<{ placedBl
 
 		this.onEnable(() => {
 			let placedBlocks = this.getData()?.placedBlocks ?? 0;
-			this.event.subscribe(plot.placeBlocks.processed, (p, _, models) => {
+			this.event.subscribe(plot.placeBlocks.processed, (p, _, response) => {
 				if (p !== player) return;
-				placedBlocks += models.models.size();
+				placedBlocks += response.uuids.size();
 				this.set({ progress: placedBlocks, placedBlocks });
 			});
 		});
@@ -1248,6 +1208,45 @@ class AchievementTutorial extends Achievement {
 		this.event.subscribe(CustomRemotes.tutorial.finished.invoked, (sender) => {
 			if (sender !== player) return;
 			this.set({ completed: true });
+		});
+	}
+}
+
+// the names of the tutorials players can start, as the client's TutorialDescription.name gives them
+const allTutorials = ["Basics/plane", "Vehicles/quadcopter", "Vehicles/suspension car"];
+
+@injectable
+class AchievementAllTutorials extends Achievement<{ tutorials_finished: string[] }> {
+	constructor(@inject player: Player) {
+		super(player, {
+			id: "ALL_TUTORIALS_FINISHED",
+			name: "Booksmart",
+			description: "Finish every tutorial.",
+			max: allTutorials.size(),
+			units: "precise",
+		});
+
+		this.onEnable(() => {
+			const finished = new Set(this.getData()?.tutorials_finished ?? []);
+			const record = () => {
+				const tutorials_finished = [...finished];
+				this.set({ progress: tutorials_finished.size(), tutorials_finished });
+			};
+			// a merge after a lost session keeps the larger progress, not the union's size
+			if (finished.size() !== (this.getData()?.progress ?? 0)) record();
+
+			let running: string | undefined;
+
+			this.event.subscribe(CustomRemotes.tutorial.progress.invoked, (sender, { tutorial }) => {
+				if (sender !== player) return;
+				running = tutorial;
+			});
+			this.event.subscribe(CustomRemotes.tutorial.finished.invoked, (sender) => {
+				if (sender !== player || running === undefined || !allTutorials.includes(running)) return;
+
+				finished.add(running);
+				record();
+			});
 		});
 	}
 }
@@ -1350,19 +1349,19 @@ class AchievementEveryMaterial extends Achievement {
 			name: "How did we get here?",
 			description: "Have a block of every material on your plot at the same time",
 			hidden: true,
-			max: BuildingManager.AllowedMaterials.size(),
+			max: GameMaterials.builtInPickable.size(),
 			units: "precise",
 			imageID: "92371646247437",
 		});
 
 		// remove() can't read a destroyed/repainted instance — it finds the owner set via Set.delete
-		const materialBlocks = new Map<Enum.Material, Set<BlockModel>>();
+		const materialBlocks = new Map<GameMaterialId, Set<BlockModel>>();
 
 		const add = (block: BlockModel) => {
-			const mat = BlockManager.manager.material.get(block) ?? Enum.Material.Plastic;
-			// only count materials the target set (AllowedMaterials) includes, so an out-of-set material
+			const mat = BlockManager.manager.material.get(block);
+			// only count materials the target set (builtInPickable) includes, so an out-of-set material
 			// can't inflate the distinct count to the max without genuinely having every allowed material
-			if (!BuildingManager.AllowedMaterials.includes(mat)) return;
+			if (!GameMaterials.builtInPickable.includes(mat)) return;
 			materialBlocks.getOrSet(mat, () => new Set()).add(block);
 		};
 		const remove = (block: BlockModel) => {
@@ -1375,8 +1374,11 @@ class AchievementEveryMaterial extends Achievement {
 		const check = () => this.set({ progress: materialBlocks.size() });
 		const rescan = () => {
 			materialBlocks.clear();
-			const blocks = plots.getPlotComponentByOwnerID(player.UserId).getBlocks();
-			for (const block of blocks) add(block);
+			// a slot load can finish after the player has left and the plot is no longer theirs
+			const plot = plots.tryGetPlotByOwnerID(player.UserId);
+			if (!plot) return;
+
+			for (const block of plot.getBlocks()) add(block);
 			check();
 		};
 
@@ -1384,7 +1386,11 @@ class AchievementEveryMaterial extends Achievement {
 
 		this.event.subscribe(building.placeBlocks.processed, (_, arg, response) => {
 			if (!isOwnPlot(arg.plot)) return;
-			for (const model of response.models) add(model);
+			const plot = plots.getPlotComponent(arg.plot);
+			for (const uuid of response.uuids) {
+				const block = plot.tryGetBlock(uuid);
+				if (block) add(block);
+			}
 			check();
 		});
 
@@ -1435,6 +1441,24 @@ class AchievementEveryMaterial extends Achievement {
 }
 
 @injectable
+class AchievementCatPixel extends Achievement {
+	constructor(@inject player: Player) {
+		super(player, {
+			id: "CAT_PIXEL",
+			name: "Unimpressed, silently judging",
+			description: "pTP5TeZ64uZuWHQUW08fXzLqbgx_s8ly",
+			hidden: true,
+			imageID: "72104882766716",
+		});
+
+		this.event.subscribe(LedDisplayServerLogic.catShown, (owner) => {
+			if (owner !== player) return;
+			this.set({ completed: true });
+		});
+	}
+}
+
+@injectable
 class AchievementCartographer extends Achievement<{ chunks_generated: number }> {
 	constructor(@inject player: Player) {
 		const target = 5_000;
@@ -1452,6 +1476,8 @@ class AchievementCartographer extends Achievement<{ chunks_generated: number }> 
 			let generated = this.getData()?.chunks_generated ?? 0;
 			this.event.subscribe(CustomRemotes.achievements.reportChunks.invoked, (p, delta) => {
 				if (p !== player) return;
+				// NaN slips past math.clamp and would stick in the total for good
+				if (!typeIs(delta, "number") || delta !== delta) return;
 				// clamp: one spoofed packet can't finish it
 				generated += math.clamp(math.floor(delta), 0, 100);
 				this.set({ progress: generated, chunks_generated: generated });
@@ -1460,80 +1486,80 @@ class AchievementCartographer extends Achievement<{ chunks_generated: number }> 
 	}
 }
 
-export const allAchievements: readonly ConstructorOf<Achievement>[] = [
-	AchievementDonate,
-	AchievementWelcome,
-	AchievementLuaCircuitObtained,
-	AchievementPlaytime1H,
-	AchievementPlaytime4H,
-	AchievementPlaytime12H,
-	AchievementPlaytime36H,
-	AchievementPlaytime72H,
-	AchievementPlaytime120H,
-	AchievementAfkTime,
+/** In the order players see them, each under the id it is saved by */
+export const allAchievements = [
+	["DONATE", AchievementDonate],
+	["WELCOME", AchievementWelcome],
+	["OVERENGINEERED_PLAYER", AchievementReturning],
+	["VERIFIED", AchievementVerified],
+	["SPEND_1_HOUR", AchievementPlaytime1H],
+	["SPEND_4_HOUR", AchievementPlaytime4H],
+	["SPEND_12_HOUR", AchievementPlaytime12H],
+	["SPEND_36_HOUR", AchievementPlaytime36H],
+	["SPEND_72_HOUR", AchievementPlaytime72H],
+	["SPEND_120_HOUR", AchievementPlaytime120H],
+	["BE_AFK_15_MINUTES", AchievementAfkTime],
 
-	AchievementHeightRecord25k,
-	AchievementHeightRecord75k,
-	AchievementHeightRecord150k,
-	AchievementHeightRecord500k,
+	["HEIGHT_TARGET_25000", AchievementHeightRecord25k],
+	["HEIGHT_TARGET_75000", AchievementHeightRecord75k],
+	["HEIGHT_TARGET_150000", AchievementHeightRecord150k],
+	["HEIGHT_TARGET_500000", AchievementHeightRecord500k],
+	["FALLEN_STAR", AchievementFallenStar],
 
-	AchievementSpeedRecord1k,
-	AchievementSpeedRecord5k,
-	AchievementSpeedRecord15k,
-	AchievementSpeedRecord50k,
-	AchievementSpeedRecord100k,
+	["SPEED_TARGET_1000", AchievementSpeedRecord1k],
+	["SPEED_TARGET_5000", AchievementSpeedRecord5k],
+	["SPEED_TARGET_15000", AchievementSpeedRecord15k],
+	["SPEED_TARGET_50000", AchievementSpeedRecord50k],
+	["SPEED_TARGET_150000", AchievementSpeedRecord100k],
 
-	AchievementRotationalSpeedRecord50,
-	AchievementRotationalSpeedRecord150,
-	AchievementRotationalSpeedRecord1500,
-	AchievementRotationalSpeedRecord9K,
+	["SPEED_TARGET_50", AchievementRotationalSpeedRecord50],
+	["SPEED_TARGET_150", AchievementRotationalSpeedRecord150],
+	["SPEED_TARGET_1500", AchievementRotationalSpeedRecord1500],
+	["SPEED_TARGET_9000", AchievementRotationalSpeedRecord9K],
 
-	AchievementCatchOnFire,
-	AchievementFireExtinguished,
-	AchievementPlayerExtinguished,
-	AchievementEveryMaterial,
-	AchievementCartographer,
-	AchievementScaleAnything,
-	AchievementClearPlot,
-	AchievementColliderTool,
-	AchievementInvisible,
-	AchievementInvisibleBox, // duran duran
+	["CATCH_ON_FIRE", AchievementCatchOnFire],
+	["WHEEL_ON_FIRE", AchievementWheelOnFire],
+	["FIRE_EXTINGUISH", AchievementFireExtinguished],
+	["PLAYER_EXTINGUISH", AchievementPlayerExtinguished],
+	["EVERY_MATERIAL", AchievementEveryMaterial],
+	["CARTOGRAPHER", AchievementCartographer],
+	["CAT_PIXEL", AchievementCatPixel],
+	["COLLIDER_TOOL", AchievementColliderTool],
+	["INVISIBLE_BLOCK", AchievementInvisible],
+	["INVISIBLE_BOX", AchievementInvisibleBox], // duran duran
 
-	AchievementMassSensor100K,
-	AchievementMassSensor1M,
+	["MASS_GAMING100K", AchievementMassSensor100K],
+	["MASS_GAMING1M", AchievementMassSensor1M],
 
-	AchievementTutorial,
-	AchievementBlocksPlaced_100,
-	AchievementBlocksPlaced_1K,
-	AchievementBlocksPlaced_10K,
-	AchievementBlocksPlaced_100K,
+	["TUTORIAL_FINISHED", AchievementTutorial],
+	["ALL_TUTORIALS_FINISHED", AchievementAllTutorials],
+	["PLACED_BLOCKS_100", AchievementBlocksPlaced_100],
+	["PLACED_BLOCKS_1K", AchievementBlocksPlaced_1K],
+	["PLACED_BLOCKS_10K", AchievementBlocksPlaced_10K],
+	["PLACED_BLOCKS_100K", AchievementBlocksPlaced_100K],
 
-	AchievementTheIssue,
-	AchievementWingScale,
-	AchievementOverclock,
-	AchievementFOVMax,
-	AchievementFOVMin,
+	["THE_ISSUE", AchievementTheIssue],
+	["WING_SCALE", AchievementWingScale],
+	["USE_OVERCLOCK", AchievementOverclock],
+	["FOV_MAX", AchievementFOVMax],
+	["FOV_MIN", AchievementFOVMin],
 
 	// map-specific ones
-	AchievementBreakSomething,
-	AchievementFindBanana,
-	AchievementFindUFO,
-	BonkBonkByeBye,
+	["CEE_SPLASH", AchievementPushCee],
 
-	AchievementCentrifuge30seconds,
-	AchievementCentrifuge20seconds,
-	AchievementCentrifuge10seconds,
-	AchievementCentrifuge5seconds,
+	["AIR_COURSE_EASY", AchievementAirRingsEasy],
 
-	AchievementAmogusTrack20seconds,
-	AchievementAmogusTrack15seconds,
-	AchievementAmogusTrack10seconds,
+	["COURSE_RACETRACK", AchievementRacetrack],
+	["COURSE_RACETRACK_120", AchievementRacetrack2m],
+	["COURSE_RACETRACK_90", AchievementRacetrack1m30],
+	["COURSE_RACETRACK_64", AchievementRacetrack1m04],
+	["COURSE_TURNPIKE_UP", AchievementTurnpikeUp],
+	["COURSE_TURNPIKE_UP_240", AchievementTurnpikeUp4m],
+	["COURSE_TURNPIKE_UP_180", AchievementTurnpikeUp3m],
+	["COURSE_TURNPIKE_DOWN", AchievementTurnpikeDown],
+	["COURSE_TOUGE_UP", AchievementTougeUp],
+	["COURSE_TOUGE_DOWN", AchievementTougeDown],
+] as const satisfies readonly (readonly [id: string, achievement: AchievementClass])[];
 
-	AchievementOvalTrack20seconds,
-	AchievementOvalTrack15seconds,
-	AchievementOvalTrack10seconds,
-
-	AchievementAirRingsEasy,
-	AchievementAirRingsMedium,
-	AchievementAirRingsHard,
-];
+/** The id of a registered achievement */
+export type AchievementId = (typeof allAchievements)[number][0];

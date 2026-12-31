@@ -1,11 +1,17 @@
 import { GuiService, Players, RunService, UserInputService, Workspace } from "@rbxts/services";
 import { Signals } from "client/Signals";
+import { setFallbackCursor } from "engine/client/gui/Cursor";
 import { Interface } from "engine/client/gui/Interface";
 import { LocalPlayer } from "engine/client/LocalPlayer";
 import { HostedService } from "engine/shared/di/HostedService";
+import { ObservableCollectionSet } from "engine/shared/event/ObservableCollection";
+import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { ArgsSignal } from "engine/shared/event/Signal";
 import { PlayerUtils } from "engine/shared/utils/PlayerUtils";
+import { ButtonPresses } from "shared/blocks/blocks/grouped/ButtonBlocks";
+import { BlockGroups } from "shared/building/BlockGroups";
 import { BlockManager } from "shared/building/BlockManager";
+import { PerspectiveService } from "shared/PerspectiveService";
 
 export type CursorHit = {
 	readonly part: BasePart;
@@ -28,8 +34,42 @@ const RAY_LENGTH = 1000;
 
 /** Include list, filled with the current plot by BuildingMode */
 export const plotRaycastParams = new RaycastParams();
-plotRaycastParams.FilterType = Enum.RaycastFilterType.Include;
 plotRaycastParams.CollisionGroup = "BlockRaycast";
+
+/** The block group the tools work on, with the groups inside it; undefined works on every block */
+export const openBlockGroup = new ObservableValue<string | undefined>(undefined);
+/** Groups hidden or locked in the Groups window; empty while build mode is off */
+export const hiddenBlockGroups = new ObservableCollectionSet<string>();
+export const lockedBlockGroups = new ObservableCollectionSet<string>();
+
+const isInAny = (group: string | undefined, paths: ReadonlySet<string>): boolean => {
+	if (group === undefined) return false;
+	for (const path of paths) {
+		if (BlockGroups.isIn(group, path)) return true;
+	}
+
+	return false;
+};
+
+/** Whether the block is in a hidden group */
+export function isGroupHidden(block: BlockModel): boolean {
+	return isInAny(BlockManager.manager.group.get(block), hiddenBlockGroups.get());
+}
+
+/** Whether the block is in the open group, or no group is open */
+export function isInOpenGroup(block: BlockModel): boolean {
+	const open = openBlockGroup.get();
+	return open === undefined || BlockGroups.isIn(BlockManager.manager.group.get(block), open);
+}
+
+/** Whether the block is outside the open group or in a hidden or locked one: casts see through it and tools leave it out */
+export function isOutOfReach(block: BlockModel): boolean {
+	const group = BlockManager.manager.group.get(block);
+	const open = openBlockGroup.get();
+	if (open !== undefined && !BlockGroups.isIn(group, open)) return true;
+
+	return isInAny(group, hiddenBlockGroups.get()) || isInAny(group, lockedBlockGroups.get());
+}
 
 /** False while the ESC menu is open, the player is dead, or the cursor is over a visible GUI element */
 export function isCursorUsable(): boolean {
@@ -62,8 +102,58 @@ export function castCursor(filter: CursorFilter = "plot"): CursorHit | undefined
 	if (!cache.stale) return cache.hit;
 
 	cache.stale = false;
-	cache.hit = filter === "plot" ? castPlot() : readMouse();
+	const hit = filter === "plot" ? castPlot() : readMouse();
+	cache.hit = hit?.block && isOutOfReach(hit.block) ? castPastOutside(filter, hit) : hit;
 	return cache.hit;
+}
+
+const worldParams = new RaycastParams();
+// how far past a skipped hit the next cast starts, and how many parts of other groups one cast may pass through
+const passStep = 0.01;
+const maxPasses = 64;
+
+/** Continues the cursor ray past blocks outside the open group, to the first hit that is not */
+function castPastOutside(filter: CursorFilter, first: CursorHit): CursorHit | undefined {
+	return castReachable(filter, first.position, getCursorRay().Direction);
+}
+
+/** The first hit along the ray that is not a block outside the open group */
+function castReachable(filter: CursorFilter, from: Vector3, direction: Vector3): CursorHit | undefined {
+	const params = filter === "plot" ? plotRaycastParams : worldParams;
+	if (filter === "world") {
+		const character = LocalPlayer.character.get();
+		worldParams.ExcludeInstances = character ? [character] : [];
+	}
+
+	for (let i = 0; i < maxPasses; i++) {
+		from = from.add(direction.mul(passStep));
+		const result = Workspace.Raycast(from, direction.mul(RAY_LENGTH), params);
+		if (!result) return;
+
+		const block = BlockManager.tryGetBlockModelByPart(result.Instance);
+		if (block && isOutOfReach(block)) {
+			from = result.Position;
+			continue;
+		}
+
+		return {
+			part: result.Instance,
+			block,
+			position: result.Position,
+			normal: result.Normal,
+			surface: undefined,
+		};
+	}
+}
+
+/** What is in the middle of the screen, wherever the cursor or the last touch is */
+export function castScreenCenter(filter: CursorFilter = "plot"): CursorHit | undefined {
+	const camera = PerspectiveService.camera();
+	if (!camera) return;
+
+	const { X: x, Y: y } = camera.ViewportSize;
+	const { Origin: from, Direction: direction } = camera.ViewportPointToRay(x / 2, y / 2);
+	return castReachable(filter, from, direction);
 }
 
 function castPlot(): CursorHit | undefined {
@@ -136,6 +226,26 @@ const isLMB = (input: InputObject) =>
 
 const isRMB = (input: InputObject) => input.UserInputType === Enum.UserInputType.MouseButton2;
 
+/** decal 428074925, a pointing hand made as a mouse icon: its fingertip is at the centre, where the cursor points */
+const CLICK_CURSOR = "rbxassetid://428074924";
+
+/**
+ * Whether the mouse is over a button it can press. The list runs top to bottom: an icon or label inside a button is
+ * passed over to the button under it, and an Active frame on top takes the input, so a button under it does not count
+ */
+function isOverButton(): boolean {
+	if (UserInputService.MouseBehavior !== Enum.MouseBehavior.Default) return false;
+
+	const [inset] = GuiService.GetGuiInset();
+	const at = UserInputService.GetMouseLocation().sub(inset);
+	for (const gui of Interface.getPlayerGui().GetGuiObjectsAtPosition(at.X, at.Y)) {
+		if (gui.IsA("GuiButton")) return gui.Interactable;
+		if (gui.Active) return false;
+	}
+
+	return false;
+}
+
 @injectable
 export class CursorService extends HostedService {
 	/** Generic platform tap/touch/click start */
@@ -151,6 +261,7 @@ export class CursorService extends HostedService {
 		super();
 
 		let holding = false;
+		let pressTouch: InputObject | undefined;
 		this.event.subscribe(UserInputService.InputBegan, (input, processed) => {
 			if (processed) return;
 
@@ -162,6 +273,8 @@ export class CursorService extends HostedService {
 
 			if (!holding && isLMB(input)) {
 				holding = true;
+				pressTouch = input.UserInputType === Enum.UserInputType.Touch ? input : undefined;
+				if (isCursorUsable()) ButtonPresses.press(getCursorRay());
 				const hit = this.getHit();
 				if (hit) this.pressed.Fire(hit);
 				return;
@@ -170,6 +283,11 @@ export class CursorService extends HostedService {
 
 		this.event.subscribe(UserInputService.InputEnded, (input) => {
 			if (!isLMB(input)) return;
+			// a touch is one InputObject from start to end; another finger lifting is not this press ending
+			if (input.UserInputType === Enum.UserInputType.MouseButton1 || input === pressTouch) {
+				pressTouch = undefined;
+				ButtonPresses.release();
+			}
 			// ignore if nothing was pressed in the world
 			if (!holding) return;
 
@@ -183,6 +301,30 @@ export class CursorService extends HostedService {
 			const hit = this.getHit();
 			if (hit) this.held.Fire(hit);
 		});
+
+		// moves queued before the check runs share it; a click re-checks too, since it often hides the button it pressed
+		let hovering = false;
+		let queued = false;
+		const refreshHover = () => {
+			queued = false;
+			const now = isOverButton();
+			if (now === hovering) return;
+
+			hovering = now;
+			setFallbackCursor(now ? CLICK_CURSOR : undefined);
+		};
+		const queueHover = () => {
+			if (queued) return;
+			queued = true;
+			task.defer(refreshHover);
+		};
+		this.event.subscribe(UserInputService.InputChanged, (input) => {
+			if (input.UserInputType === Enum.UserInputType.MouseMovement) queueHover();
+		});
+		this.event.subscribe(UserInputService.InputEnded, (input) => {
+			if (input.UserInputType === Enum.UserInputType.MouseButton1) queueHover();
+		});
+		this.onDisable(() => setFallbackCursor(undefined));
 	}
 
 	/** Unit ray from the camera through the cursor */

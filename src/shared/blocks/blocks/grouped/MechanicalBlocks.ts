@@ -1,8 +1,9 @@
 import { BlockCreation } from "shared/blocks/BlockCreation";
+import { BlockLimits } from "shared/blocks/BlockLimits";
 import type { BlockBuildersWithoutIdAndDefaults } from "shared/blocks/Block";
 
 const physics = {
-	impactDamageStrength: 1200,
+	impactDamageStrength: 180,
 	forcedDamageThreshold: 0.15,
 	impactHeatStrength: 0.1,
 };
@@ -16,6 +17,7 @@ const blocks: BlockBuildersWithoutIdAndDefaults = {
 	},
 
 	ballinsocket: {
+		lagWeight: 1,
 		displayName: "Ball in Socket",
 		description: "Ball socket for your mechanical ingenuities",
 		search: {
@@ -23,6 +25,7 @@ const blocks: BlockBuildersWithoutIdAndDefaults = {
 		},
 	},
 	ballinsocketangled: {
+		lagWeight: 1,
 		displayName: "Ball in Socket (Angled)",
 		description: "Angled ball socket for your mechanical ingenuities",
 		search: {
@@ -33,10 +36,12 @@ const blocks: BlockBuildersWithoutIdAndDefaults = {
 	shaft: {
 		displayName: "Shaft",
 		description: "A long thin pipe",
+		weldBorderAxis: "Z",
 	},
 	driveshaft: {
 		displayName: "Driveshaft",
 		description: "Kinda like a ball socket but with transmitting rotational force",
+		weldBorderAxis: "Z",
 		search: {
 			partialAliases: ["universal", "joint"],
 		},
@@ -70,7 +75,7 @@ const blocks: BlockBuildersWithoutIdAndDefaults = {
 	gearrack: {
 		limitFamily: "gear",
 		displayName: "Rack (Gear)",
-		description: "It's like a flat gear.. I mean gears are already flat but this one is a different way",
+		description: "It's like a flat gear.. I mean gears are already flat, but differently",
 		physics,
 	},
 	sprocketgear: {
@@ -117,6 +122,7 @@ const blocks: BlockBuildersWithoutIdAndDefaults = {
 		search: { partialAliases: ["detroit"] },
 	},
 	militaryrim: {
+		requirements: BlockLimits.achievements(["CARTOGRAPHER"], 'Unlocked by the achievement "Cartographer"'),
 		limitFamily: "pbrwheel",
 		cost: 3,
 		displayName: "Military Rim",
@@ -131,6 +137,10 @@ const blocks: BlockBuildersWithoutIdAndDefaults = {
 		search: { partialAliases: ["wetod"] },
 	},
 	aircraftrim: {
+		requirements: BlockLimits.achievements(
+			["AIR_COURSE_EASY"],
+			'Unlocked by the achievement "Flight School Graduate"',
+		),
 		limitFamily: "pbrwheel",
 		cost: 2,
 		displayName: "Aircraft Rim",
@@ -158,6 +168,7 @@ const blocks: BlockBuildersWithoutIdAndDefaults = {
 		physics,
 	},
 	chain: {
+		lagWeight: 1,
 		displayName: "Chain",
 		description: "When an unbreakable rope just isn't enough",
 		limit: 50,

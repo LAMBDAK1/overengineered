@@ -1,6 +1,6 @@
+import { Workspace } from "@rbxts/services";
 import { MultiBlockConfigControl } from "client/gui/BlockConfigControls";
 import { ToggleControl } from "client/gui/controls/ToggleControl";
-import { ReportSubmitPopup } from "client/gui/popup/ReportSubmitPopup";
 import { LogControl } from "client/gui/static/LogControl";
 import { MultiBlockHighlightedSelector } from "client/tools/highlighters/MultiBlockHighlightedSelector";
 import { SelectedBlocksHighlighter } from "client/tools/highlighters/SelectedBlocksHighlighter";
@@ -11,37 +11,50 @@ import { InputController } from "engine/client/InputController";
 import { Keybinds } from "engine/client/Keybinds";
 import { Component } from "engine/shared/component/Component";
 import { ComponentChild } from "engine/shared/component/ComponentChild";
+import { EventHandler } from "engine/shared/event/EventHandler";
 import { ObservableCollectionSet } from "engine/shared/event/ObservableCollection";
 import { ObservableValue } from "engine/shared/event/ObservableValue";
 import { JSON } from "engine/shared/fixes/Json";
 import { Objects } from "engine/shared/fixes/Objects";
 import { BlockConfig } from "shared/blockLogic/BlockConfig";
 import { BlockWireManager } from "shared/blockLogic/BlockWireManager";
-import { BlockCreation } from "shared/blocks/BlockCreation";
 import { BlockManager } from "shared/building/BlockManager";
 import { Colors } from "shared/Colors";
+import { CustomRemotes } from "shared/Remotes";
+import { AssetUtils } from "shared/utils/AssetUtils";
 import { VectorUtils } from "shared/utils/VectorUtils";
 import type { ToggleControlDefinition } from "client/gui/controls/ToggleControl";
 import type { MainScreenLayout } from "client/gui/MainScreenLayout";
-import type { PopupController } from "client/gui/PopupController";
 import type { ActionController } from "client/modes/build/ActionController";
 import type { BuildingMode } from "client/modes/build/BuildingMode";
 import type { ClientBuildingTypes } from "client/modes/build/ClientBuilding";
 import type { ClientBuilding } from "client/modes/build/ClientBuilding";
+import type { KeybindDefinition } from "engine/client/Keybinds";
 import type { PlacedBlockConfig } from "shared/blockLogic/BlockConfig";
 import type { BlockLogicBothDefinitions } from "shared/blockLogic/BlockLogic";
+import type { LogicPreview } from "shared/blocks/Block";
+import type { SharedPlot } from "shared/building/SharedPlot";
+
+const selectKeybind = Keybinds.registerDefinition("config_select", ["Config tool", "Equip"], []);
+
+type EnteredImage = {
+	readonly key: string;
+	readonly value: string | number;
+	readonly blocks: BlockModel[];
+};
 
 namespace Scene {
 	const configKeybinds = {
 		copy: Keybinds.registerDefinition("config_copy", ["Config tool", "Copy"], [["C"]]),
 		paste: Keybinds.registerDefinition("config_paste", ["Config tool", "Paste"], [["V"]]),
 		reset: Keybinds.registerDefinition("config_reset", ["Config tool", "Reset"], [["R"]]),
+		preview: Keybinds.registerDefinition("config_preview", ["Config tool", "Preview"], []),
 	} as const;
 
 	@injectable
 	export class ConfigToolScene extends Component {
 		readonly configContainer;
-		private readonly configParent;
+		private readonly configParent: ComponentChild<MultiBlockConfigControl>;
 		private readonly copiedConfig = new ObservableValue<[BlockId, PlacedBlockConfig] | undefined>(undefined);
 
 		constructor(
@@ -49,7 +62,6 @@ namespace Scene {
 			@inject private readonly tool: ConfigTool,
 			@inject private readonly blockList: BlockList,
 			@inject private readonly di: DIContainer,
-			@inject private readonly popupController: PopupController,
 			@inject private readonly mainScreen: MainScreenLayout,
 			@inject private readonly clientBuilding: ClientBuilding,
 			@inject actionController: ActionController,
@@ -64,7 +76,7 @@ namespace Scene {
 				Header: GuiObject & { Copy: GuiButton; Paste: GuiButton; Reset: GuiButton; Quantity: TextLabel };
 			};
 			this.configContainer = this.parentGui(this.mainScreen.registerLeft<cc>("Config"));
-			this.configParent = this.configContainer.parent(new ComponentChild(true));
+			this.configParent = this.configContainer.parent(new ComponentChild<MultiBlockConfigControl>(true));
 
 			const copyAction = () => {
 				const blockmodel = selected.get().first();
@@ -164,41 +176,47 @@ namespace Scene {
 				this.updateConfigs(selected.getArr());
 			});
 
-			let previewComponent: Component | undefined;
-			this.onDisable(() => {
-				previewComponent?.destroy();
-				previewComponent = undefined;
-			});
+			let previews: ReturnType<LogicPreview>[] = [];
+			const destroyPreviews = () => {
+				for (const preview of previews) preview.destroy();
+				previews = [];
+			};
+			const updatePreviews = () => {
+				for (const preview of previews) preview.update();
+			};
+			this.onDisable(destroyPreviews);
+
 			const previewToggle = this.parent(
 				new ToggleControl(this.configContainer.instance.Content.PreviewButton.Toggle),
 			);
-			previewToggle.value.subscribe((c) => {
-				if (!c) {
-					previewComponent?.destroy();
-					previewComponent = undefined;
-					return;
-				}
-
-				previewComponent = new Component();
-				this.tryProvideDIToChild(previewComponent);
+			previewToggle.value.subscribe((enabled) => {
+				destroyPreviews();
+				if (!enabled) return;
 
 				for (const block of selected.get()) {
 					const preview = blockList.blocks[BlockManager.manager.id.get(block)]?.logic?.preview;
 					if (!preview) continue;
 
-					previewComponent.parent(new preview(block));
+					previews.push(preview(block, this.mainScreen.fullScreenScaled8));
 				}
-
-				previewComponent.enable();
 			});
+			this.event.subscribe(clientBuilding.updateConfigOperation.executed, updatePreviews);
+			this.event.subscribe(clientBuilding.resetConfigOperation.executed, updatePreviews);
+			this.event.subscribe(actionController.onUndo, updatePreviews);
+			this.event.subscribe(actionController.onRedo, updatePreviews);
+			const togglePreview = this.parent(new Action(() => previewToggle.value.toggle()));
+			togglePreview.initKeybind(keybinds.fromDefinition(configKeybinds.preview));
 			this.parent(new Control(this.configContainer.instance.Content.PreviewButton)) //
-				.addButtonAction(() => previewToggle.value.toggle());
+				.subscribeToAction(togglePreview);
 			this.event.subscribeObservable(
 				selected,
-				(c) =>
-					(this.configContainer.instance.Content.PreviewButton.Visible =
+				(c) => {
+					const hasPreview =
 						!c.isEmpty() &&
-						blockList.blocks[BlockManager.manager.id.get(c.first()!)]?.logic?.preview !== undefined),
+						blockList.blocks[BlockManager.manager.id.get(c.first()!)]?.logic?.preview !== undefined;
+					this.configContainer.instance.Content.PreviewButton.Visible = hasPreview;
+					togglePreview.canExecute.and("hasPreview", hasPreview);
+				},
 				true,
 			);
 			this.event.subscribeObservable(selected, () => previewToggle.value.set(false), true);
@@ -257,7 +275,6 @@ namespace Scene {
 
 			this.configContainer.instance.Content.ScrollingFrame.Visible = false;
 			const gui = this.configContainer.instance.Content.ScrollingFrame.Clone();
-			gui.Visible = true;
 			gui.Parent = this.configContainer.instance.Content;
 
 			try {
@@ -279,8 +296,10 @@ namespace Scene {
 					const selected = this.tool.selected.get();
 					$log(`Sending (${selected.size()}) block config values ${JSON.serialize(asMap(config).values())}`);
 
+					const plot = this.tool.targetPlot.get();
+					const images = this.enteredImages([...selected], onedef, config as never);
 					const response = this.clientBuilding.updateConfigOperation.execute({
-						plot: this.tool.targetPlot.get(),
+						plot,
 						configs: selected.map(
 							(b) =>
 								({
@@ -292,15 +311,90 @@ namespace Scene {
 					if (!response.success) {
 						LogControl.instance.addLine(response.message, Colors.red);
 						this.updateConfigs([...selected]);
+						return;
 					}
 
-					for (const model of selected) {
-						BlockCreation.runImmediateFrom(model, this.blockList);
+					for (const image of images) {
+						task.spawn(() => this.resolveImage(plot, image));
 					}
 				});
 			} catch (err) {
-				this.popupController.showPopup(new ReportSubmitPopup({ err, selected, configs }));
+				// rethrown on its own thread so ScriptContext.Error, and so ClientTelemetry, sees it
+				task.spawn(error, err, 0);
 			}
+
+			// shown only once filled: shown first, a list taller than the panel took no mouse input, so the wheel did not
+			// scroll it, until it was hidden and shown again
+			gui.Visible = true;
+		}
+
+		/** The image inputs that `config` is about to change, read before it is applied */
+		private enteredImages(
+			blocks: readonly BlockModel[],
+			definitions: BlockLogicBothDefinitions["input"],
+			config: { readonly [k in BlockUuid]: PlacedBlockConfig },
+		): readonly EnteredImage[] {
+			const result: EnteredImage[] = [];
+			for (const [key, definition] of pairs(definitions)) {
+				for (const block of blocks) {
+					const entered = config[BlockManager.manager.uuid.get(block)]?.[key];
+					if (!entered || (entered.type !== "string" && entered.type !== "number")) continue;
+
+					const def = definition.types[entered.type];
+					if (!def?.imageId) continue;
+
+					const value = entered.config;
+					if (value === "" || value === def.config) continue;
+					if (value === BlockManager.manager.config.get(block)?.[key]?.config) continue;
+
+					const same = result.find((r) => r.key === key && r.value === value);
+					if (same) same.blocks.push(block);
+					else result.push({ key: key as string, value, blocks: [block] });
+				}
+			}
+
+			return result;
+		}
+
+		/** Swaps an entered decal id or link for its image's id. The selection may change while the server answers */
+		private resolveImage(plot: SharedPlot, { key, value, blocks }: EnteredImage) {
+			const id = AssetUtils.idOf(value) ?? (typeIs(value, "string") ? AssetUtils.idInLink(value) : undefined);
+			if (id === undefined) {
+				LogControl.instance.addLine("That is not an image ID", Colors.yellow);
+				return;
+			}
+
+			const found = CustomRemotes.imageId.send(id);
+			if (!found.success) {
+				LogControl.instance.addLine(found.message, Colors.yellow);
+				return;
+			}
+
+			const image = typeIs(value, "number") ? found.id : tostring(found.id);
+			if (image === value) return;
+
+			const configs = blocks
+				.filter(
+					(b) => b.IsDescendantOf(Workspace) && BlockManager.manager.config.get(b)?.[key]?.config === value,
+				)
+				.map((block) => {
+					const cfg = BlockManager.manager.config.get(block)!;
+					return { block, cfg: { ...cfg, [key]: { ...cfg[key], config: image } } as PlacedBlockConfig };
+				});
+			if (configs.size() === 0) return;
+
+			const response = this.clientBuilding.updateConfigOperation.execute({ plot, configs });
+			if (!response.success) {
+				LogControl.instance.addLine(response.message, Colors.yellow);
+				return;
+			}
+
+			this.configParent
+				.get()
+				?.replaceConfigs(
+					key,
+					asObject(configs.mapToMap((c) => $tuple(BlockManager.manager.uuid.get(c.block), c.cfg[key]))),
+				);
 		}
 	}
 }
@@ -377,6 +471,19 @@ export class ConfigTool extends ToolBase {
 
 		this.parent(new MultiBlockHighlightedSelector(mode.targetPlot, this.selected, { filter }, keybinds));
 		this.onDisable(() => this.unselectAll());
+		// undo and redo delete selected blocks without going through this tool
+		const removals = new EventHandler();
+		this.onDestroy(() => removals.unsubscribeAll());
+		this.event.subscribeObservable(
+			this.targetPlot,
+			(plot) => {
+				removals.unsubscribeAll();
+				removals.subscribe(plot.instance.WaitForChild("Blocks").ChildRemoved, (child) =>
+					this.selected.remove(child as BlockModel),
+				);
+			},
+			true,
+		);
 	}
 
 	selectBlockByUuid(uuid: BlockUuid) {
@@ -388,6 +495,9 @@ export class ConfigTool extends ToolBase {
 
 	getDisplayName(): string {
 		return "Configuring";
+	}
+	getSelectKeybind(): KeybindDefinition {
+		return selectKeybind;
 	}
 
 	getImageID(): string {

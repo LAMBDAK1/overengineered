@@ -1,9 +1,19 @@
 import { ContentProvider } from "@rbxts/services";
 
-type PreProcess = { readonly Header: string; readonly Icon?: string; readonly Date: string; readonly Content: string };
+/** How a log stands out in the list. Halo: a pulsing yellow glow around it. HotStuff: a background running from cold purple to white-hot. ptp: an image as its whole background */
+export type UpdateLogEffect = "Halo" | "HotStuff" | "ptp";
+
+type PreProcess = {
+	readonly Header: string;
+	readonly Icon?: string;
+	readonly Effect?: UpdateLogEffect;
+	readonly Date: string;
+	readonly Content: string;
+};
 export type UpdateLog = {
 	readonly Header: string;
 	readonly Icon?: string;
+	readonly Effect?: UpdateLogEffect;
 	readonly Date: string;
 	readonly Content: readonly string[];
 };
@@ -13,15 +23,586 @@ const logs: PreProcess[] = [
 	// {
 	// 	Header: "<b>Si vis pacem, Para bellum.</b>",
 	// 	Icon: "72678352495549",
-	// 	Date: "2026-06-01",
+	// 	Date: "2026-12-25",
 	// 	Content: `
 	// 	- Added PvP toggle
 	// 	- Added Cannons [ammo, loader, base, barrel]
 	// 	- Added Machine guns [ammo, loader, barrel, muzzle, armored barrel]
 	// 	- Added Laser (weapon) [emitter, lens]
 	// 	- Added Plasma [breech, barrel, muzzles, upgrader]
+	// 	- Bullets and shells bounce off when they hit at a shallow angle
 	// 	`,
 	// },
+	{
+		Header: "Race Day",
+		Date: "2026-12-28",
+		Icon: "131377567787587",
+		Content: `
+			- New achievements for finishing each race, and for fast runs
+			- Two more new achievements, for you to find
+			- Removed five achievements that were impossible, or unlocked by accident
+			- Logic visualizer: blocks giving GARBAGE or AVAILABLELATER are colored
+			- Touch: the block you are placing stays where you tapped
+			- Touch: placing several blocks ends once they are placed
+			- Camera block: your character stays hidden while you look through it
+			- Teleporting to your plot no longer takes the vehicle you sit in along
+			- Solid Rocket Motor: builds no longer freeze in the air as it burns down
+			- Races: a build with a Gyroscope now counts as boosted
+			- Races: checkpoints are thicker, so they are harder to miss
+			- Races: the next checkpoint has a gold outline. Turn it off in Colors
+			- Edit Tool: scaling shows the right total size for rotated blocks
+			- Weld Tool: blocks you weld again stay welded after ride mode
+			- Weld and Wire Tools: every block gets its markers, also late ones
+			- Laser pointer: at transparency 0 it erases your Synthesizer lines
+			- Synthesizer: removed Clear, use a Laser pointer instead
+			- Jet blades and rocket nozzles glow orange-hot as they run
+			- Trees lean less
+			- Radars: a long-range radar pointing down no longer stops working
+			- Lua Circuit: code can be up to 12 kilobytes, up from 8
+			- Gearboxes: new Infinite torque option, for strong motors and high speeds
+			- Displays: bigger ones are visible from farther away, as Screens are
+			- Ride mode: with PvP off, Alt+R or the new button respawns you in place
+			- Spawn map: right-click or double-tap to place your own spawn
+			- Spawn map: fades in when you open it
+			- New block: Volatile Constant, for long text that need not be saved
+			- Driver seat: zooming in now centers the view on your head
+			- Driver seat: big builds no longer pull the camera in close
+			- Camera block: the one you switched on last has the view
+			- Races: a new top 10 time is announced in chat
+			- Space spawn: get the SPAAAAACE achievement to unlock it
+			- Simplified aerodynamics: level wings resist yaw twice as much
+			- ^^^^ Wings lift about 20% less, and drag half as much at steep angles
+			- ^^^^ Planes shake less, and light gliders no longer tear themselves apart
+			- ^^^^ Short planes no longer spin apart at low frame rates
+			- ^^^^ Lift follows the Air density setting
+			- Mach 1 is slower in thin air, for the speedometer, booms and vapor cones
+			- ^^^^ Jet engines reach their top speed sooner up high
+			- Craft faster than sound show a faint shock wave from the nose
+			- Sonic booms are louder up close
+			- Wings heat up at hypersonic speed until they catch fire
+			- ^^^^ From 2500 studs/s, or 1500 with realistic aerodynamics
+			- ^^^^ Metal lasts longer than plastic, and thin air heats less
+			- Added Ablator: a heat shield that wears away to protect wings behind it
+			- ^^^^ Your own Laser pointer at transparency 0 removes it too
+			- Flight Controller: fits its steering to your plane's size and shape
+			- ^^^^ On the ground it finds out which way your control surfaces turn
+			- ^^^^ Simplified aerodynamics: it learns what each one does in the air
+			- ^^^^ W and S pitch, A and D roll, Q and E yaw by hand, then it takes over
+			- ^^^^ Throttle is on Shift and Ctrl. Saved planes keep their old keys
+			- ^^^^ Banks only as far as your wings have lift to spare
+			- ^^^^ Turns much harder in dives, and steers with your rudder too
+			- ^^^^ Hold Shift past 100% Throttle to go as fast as the plane stays steady
+			- ^^^^ Look slightly down on your plane without sinking
+			- ^^^^ Lands by itself when low, slow and not looking up
+			- Shape Tool: snapping lines up with your earlier points and jumps less
+			- Shape Tool: the Shape mode is called Polygon again
+			- Shape Tool: Edit moves the corners of shapes you already placed
+			- ^^^^ Shapes that share a corner move together, old builds too
+			- ^^^^ Extend adds a triangle to an edge with each click
+			- ^^^^ Fill covers the corners you pick, Flatten and Project level them
+			- ^^^^ Type exact positions in the Points window
+			- Shape Tool: Lock X, Y or Z to keep points level, also in mid-air
+			- Shape Tool: points snap along edges, and square to your last point
+			- Shape Tool: Seal Folds closes the gaps between angled plates
+			- Shape Tool: slivers too small to place are left out of the shape
+			- Build codes import with text around them or the = at the end missing
+			- Export gives a short build number now. Enter it in Import & Load
+			- ^^^^ Full codes are still there, also for other games
+			- Importing leaves out blocks too small to place, not the whole build
+			- Config: a curve with several positions no longer stops the scrolling
+			- Lua Circuit: typing assists can be turned off in Settings, Interface
+			- Lua Circuit: a new code editor for touch screens
+			- ^^^^ Tap a line to edit it, with buttons for symbols and indenting
+			- ^^^^ All Text shows the whole code, to copy it or paste another
+			- The Credits button and the first achievement have their icon again
+			- Exporting asks first when only you could import the code
+			- Searching your slots for [ no longer breaks the search
+			- New players keep the settings from their first visit
+			- Wheels weigh less than half as much in ride mode as before
+			- Bumps and scrapes too weak to hurt a block only throw sparks now
+			- Wheels take no damage from rolling, spinning or skidding
+			- Wheels withstand 7.5 times the impact of an ordinary block
+		`,
+	},
+	{
+		Header: "Handful of Fixes",
+		Date: "2026-12-27",
+		Icon: "131377567787587",
+		Content: `
+			- New block: String To Vector3
+			- New graphics presets: Low, Medium, Default and High
+			- New setting: Prop shadows, off by default
+			- More realistic lighting
+			- Smoother road around the railroad crossing near the plots
+			- Air Rings Easy now starts at the low ring near the plots
+			- Less lag when driving on the mountain roads
+			- Less lag from wheels touching the ground
+		`,
+	},
+	{
+		Header: "Paradise Playground",
+		Date: "2026-12-26",
+		Icon: "131377567787587",
+		Content: `
+			- New blocks: Mesh Grate, Grid Grate and Bar Grate
+			- New block: GUI Dial
+			- GUI Switch: new Override input
+			- GUI Slider: fixed start values above 1 being lost
+			- The survey now opens at the side of the screen
+			- Moving thousands of blocks no longer freezes the server
+			- Fixed building getting stuck after a very large move
+			- Aurora stays above the mountains
+			- Course leaderboards reset every Monday
+			- Course times no longer count lag
+			- Texture and image fields accept decal IDs and links
+			- Choose your spawn on a map
+			- Trees can be turned off
+			- Added bushes and ferns, and trees vary in color
+			- Fixed grass covering roads near the racetrack and on the highways
+			- New setting: Break build upon death
+			- The shift lock key can be changed in Keybinds
+			- New cloud, do not go under it
+			- New suspension test with bumps you can customize
+			- The crusher has trapdoors and a lever
+			- Replaced a broken hidden achievement
+			- New setting: Gusts, off by default
+			- Synced gusts are half as strong
+			- Fixed wind pushing harder in some directions
+			- Fixed radars giving wrong positions for some blocks
+			- Suspension compresses to a tenth of its length at any size
+			- Simple Water is solid and shiny instead of see-through
+			- Grass on the island has a new look
+		`,
+	},
+	{
+		Header: "Paradise Island Hotfixes",
+		Date: "2026-12-25",
+		Icon: "131377567787587",
+		Content: `
+			- Big piles of overlapping blocks no longer freeze the server
+			- Phones run smoother and use less memory
+			- Added a setting to unload Classic terrain behind you, off by default
+			- Fixed water disappearing or having holes after changing its settings
+			- Fixed red trees, and trees far away now look like the ones up close
+			- Added a sun halo, rainbows after rain, the Milky Way and distance haze
+			- ^^^^ Each can be turned off in Settings
+			- Spawning away from your plot loads the area before your build appears
+			- The map is turned so builds face the same way as on the old map
+			- Fixed old builds loading one stud above the plot
+			- Fixed falling through the ground by the station and in train tunnels
+			- Fixed builds spawning beside the track at Port Station
+			- Train wheels and cylinders rolling on rails clack over the joints
+			- Track switches fade the rails they are not set for
+			- Fixed two East line switches always sending trains straight
+			- Fixed trains derailing on the curved side of track switches
+			- Fixed the water at the port and marina looking shallow
+			- Fixed beacon markers staying on screen after leaving ride mode
+			- Displays: Reset clears the screen but keeps what Suspend holds back
+			- Fixed adding ungrouped blocks to a group
+			- Fixed edit handles not turning when you switch between local and global
+			- Fixed old jet engines facing the wrong way when mirrored
+			- Weld areas no longer show through the blocks in front of them
+			- Flare: the wire markers are easier to tell apart
+			- Alpha now also fades Mirrors, X-Ray Panels and Gyroscope glass
+		`,
+	},
+	{
+		Header: "Paradise Island",
+		Date: "2026-12-25",
+		Icon: "131377567787587",
+		Effect: "Halo",
+		Content: `
+			- <b>Complete Map Overhaul!</b>
+			- Courses are timed, with a leaderboard for each
+			- ^^^^ Missed markers and cut corners are penalized
+			- Added Aboba Borealis: northern lights on clear nights with Snow on
+			- With Snow on, the island's grass is snowy and slippery
+			- Added dynamically loading trees, with a quality setting
+			- Added streetlights, taxiway guard lights and Christmas runway lights
+			- Rail crossing gates close when a train is near
+			- The airport windsock shows your wind and gusts
+			- Sunlight shines through trees and clouds in rays
+			- Added the Phosphor: glows when a Laser pointer hits it, then fades
+			- Added the X-Ray Panel: see through it past your own build
+			- Added the Angle of Attack sensor: angle of attack, sideslip and roll
+			- Added the ILS Receiver: Returns data for autopilot landings
+			- Added the Pulse Rocket
+			- Added the Particle Flipbook: animates a particle's texture
+			- Added the Flare: burns hot for a while to redirect thermal seekers
+			- Added the Work Light: a light active in build mode
+			- The Gauge has a Step setting for more numbers and marks
+			- The Polygon tool is now the Shape tool
+			- Plots are larger, and space starts 3 times higher
+			- Saves with blocks the game no longer has load without them
+			- Added Wind Gusts, Simple Water and more graphics options in Settings
+			- Screens show numbers between -1 and 0 correctly
+			- Joining is faster, and roads are smoother to drive on
+			- Added a Quick Start guide for new players
+			- Added a new build mode song: Expedition
+		`,
+	},
+	{
+		Header: "ptp",
+		Effect: "ptp",
+		Date: "2026-12-12",
+		Icon: "131442568291599",
+		Content: `
+			- Export codes from No2's NOE can be imported
+		`,
+	},
+	{
+		Header: "Bug Spray",
+		Date: "2026-12-12",
+		Content: `
+			- Fixed blocks that kept burning without damage, set players on fire with no flames showing, and could not be lit again after part of a build broke off
+			- Burning blocks knocked off a build keep burning and taking damage
+			- Fixed Fire Sensors staying true after the fire went out
+			- Military, Semi Truck, Aircraft, Small New Train wheels and the Steelie weld to a block placed flush against their hub. Wheels already in your builds keep their welds
+			- Speakers have a Max Range, and a Falloff curve you can draw for how loud they are at each distance
+			- Added a help page for the Speaker
+			- Graph lines are drawn as one continuous line instead of separate pieces
+			- Flat ground no longer cuts through the map and sits level with it
+			- The Mirror button shows in build mode whatever tool you hold
+			- Curve settings, like the Speaker's Falloff, show the curve above their points
+			- Fixed Freecam drifting, and your character walking off on its own afterwards, when you opened Freecam while walking
+			- Fixed being flung across your plot when going back to build mode while moving fast
+			- Controllers can reach the buttons on the right side of the screen, like Select All
+			- Text to Speech blocks no longer say anything to other players that the text filter would hide
+			- The Gauge has Needle Color and Text Color settings
+			- Fixed other players seeing ropes and springs with the wrong length, thickness and color
+			- Custom Display has Suspend drawing: while it is true, what you draw appears all at once when it turns false
+			- Fixed the Gauge freezing the game when its Min and Max were huge and close together
+			- Fixed other players sometimes seeing an older text on a Screen after it changed quickly
+		`,
+	},
+	{
+		Header: "Rainier Fog",
+		Date: "2026-12-12",
+		Content: `
+			- Added Rain in Settings, Environment: Mist, Light, Heavy or Typhoon. Rain and Snow turn each other off
+			- Added Snow fog indoors in Settings, Environment
+			- Rain no longer splashes on the ground
+			- Fixed buttons stopping working, and blocks healing or losing their fire, when part of a build broke off
+			- Snowfall goes up to 10, and the Blizzard preset fills the screen with fast snow
+			- Added the Solid Rocket Motor: burns once until its fuel runs out. Wider pushes harder, longer burns longer
+			- Added the Igniter: sets itself on fire when Ignite turns true (F by default)
+			- Added the Break Detector: true for a moment when a block breaks within 20 studs
+			- The Break Detector's radius can be set
+			- Added the Phone Gyro Sensor: how your phone is tilted since the ride started
+			- Added the Gauge: a needle that points at its value on a dial marked from Min to Max
+			- Added Sensitivity follows Field of View in Settings, Camera
+			- Other players see your Custom Displays, updated once a second
+			- Buttons stay pressed while held; Single Impulse brings back the short pulse
+			- The Grid window picks what the Edit tool rotates around: the box, the blocks, or a point you click
+			- Camera blocks hide your character when their view is inside it
+			- The pointer turns into a hand over anything you can click
+			- Logic blocks run faster, so large logic builds lag less
+			- Logic numbers are never -0
+			- Mirrored Control Surfaces keep their arrow pointing forward
+			- Stretched shafts no longer weld to blocks a gap away from their ends
+			- Text blocks show the first 20000 characters of a longer text instead of freezing
+			- Fixed machines being flung apart after a part broke off
+			- Fixed fire going out at once on undamaged blocks
+			- Fixed engines losing their flames after a fire was put out
+			- Fixed Settings failing to open Environment for players with older settings
+		`,
+	},
+	{
+		Header: "Calm Night",
+		Date: "2026-12-11",
+		Content: `
+			- Added Environment presets in Settings, Environment: pick a look like Blizzard, Foggy or Ocean from a dropdown
+			- Added Flake size, Fall speed, Wind and Snow fog for snowfall, and falling snow drifts with the wind
+			- Camera block fades out its own block as you zoom in close, like your character does
+			- Paraglider flies twice as fast, and Steer, Brake and Dive act more strongly
+			- AESA Radar has an updated model
+			- Laser Warning Sensor has a new model: it lies flat, 2 long, instead of standing tall
+			- Lua Circuit is unlocked by the achievement "Verified, Bona fide": link your account with /verify in our community server to place one
+			- The Groups panel and the Graphing tool now look like the Blocks panel, and say how to add your first group or graph
+			- Fixed machines freezing after you die in ride mode with Despawn upon Death off
+			- Fixed some old builds failing to load
+			- Fixed the copied /verify command not working when pasted into Discord
+		`,
+	},
+	{
+		Header: "Group Project",
+		Date: "2026-12-10",
+		Effect: "Halo",
+		Content: `
+			- Winter is here: snow covers the terrain and light snow falls; Snow and Snowfall are in Settings, Environment
+			- ^^^^ Snowy nights have a blue sky and fog, and the sky clouds over while it snows
+			- Added Block Groups and the Group tool: name a set of blocks, then open the group to fade out or hide everything else
+			- ^^^^ While a group is open, tools only work on its blocks and new blocks join it; Group fade is in Settings, Interface
+			- ^^^^ Groups can go inside other groups, like Car/Wheels, and the Groups window lists them as a tree
+			- ^^^^ Each group has an eye to hide it and a lock to keep its blocks from being changed, without opening it
+			- ^^^^ Isolate hides everything outside the open group; Controls has keys to open, close, isolate and hide groups
+			- Added Paraglider, unlocked by Fallen Star: a wing you steer that glides your build 5 studs forward for every stud it drops
+			- ^^^^ Canopy Size, Color and Image change the wing; Dive, W by default, flies faster and Brake slows it
+			- Added Player Detector: the offset and username of the closest player in range
+			- Added Laser Warning Sensor: the direction of up to 4 lasers hitting it, picked by color
+			- Added Straight, T and Cross Gearboxes, and the Corner Gearbox has a new model
+			- Added Flex Tube and Rigid Tube
+			- Added Random String, Cooldown, Between, IMPLY, NIMPLY and JK Latch blocks
+			- Added Drag to the Edit tool: your selection follows the cursor
+			- Added Infinite Torque to Turn Table Motors and Servos
+			- Added Affect Player to the Attractor: it pulls your character like gravity
+			- Custom Display can draw single pixels, and its pixels are sharp
+			- AESA Radar has a new model and is limited to 8
+			- Photocell now sees the light from Lamps and Spotlights
+			- Spotlight reaches twice as far, shows its beam of light, and can be switched on and off with a key
+			- Buttons can be pressed through other parts
+			- Lua Circuit is limited by time instead of steps, set in Settings, Graphics, and can run code in parallel on your CPU cores
+			- Every tool and button can have a key in Settings, Keybinds, along with camera Zoom, Mute, Telemetry, logic debugging and more
+			- ^^^^ Keys start unbound, and a combination can have up to 4 keys
+			- Added Mute, Player nametags, Measure from camera to Beacons and Public lasers to Settings
+			- Added help pages for every tool and About the game to the Help menu (F1), and improved block help pages
+			- Save slots keep the order you put them in
+			- Polygon tool points can be as small as 0.01
+			- Military Wheels and Tires now unlock with Cartographer, and Aircraft Wheels and Tires with Flight School Graduate
+			- A very loud Speaker sound stops for other players for 5 minutes, and keeps playing for you
+			- Speaker, Texture, Particle Emitter, Tracer and Mesh Block only accept a number as an asset ID
+			- A light knock to your character shows sweat instead of sparks
+			- Nights are darker
+			- Machines in ride mode send less network data
+			- A block burns when a Lua Circuit sends it a value of the wrong type, instead of breaking
+			- Fixed old builds: jet engines keep their full thrust, Fallbacks keep their last value, and long blocks weld as they used to
+			- Fixed Screen and logic debug labels breaking on very long text
+			- Fixed wrong results from Speedometer, Demultiplexer, Shift Register, Byte Rotate, Number to Byte and Impulse Extender
+			- Fixed the Enabled switch on wings not stopping their lift
+			- Fixed Undo and Redo errors, and Handle settings with a decimal Torque
+			- Fixed machines not starting when a Particle Creator, Tracer or RCS Engine list had more than one row
+			- Fixed errors with keybinds, block setting lists, sliders, Knobs, scaling, Settings pages and selecting over 8000 blocks
+			- Fixed the mouse staying locked after leaving Freecam while holding right-click
+			- Fixed seats dragging you in build mode, the tutorial plane's controls and Aero Debug errors
+		`,
+	},
+	{
+		Header: "The Thinker",
+		Date: "2026-12-08",
+		Content: `
+			- Added Photocell: outputs the color in front of it
+			- ^^^^ Shaded by distance, time of day and the sun's angle
+			- Added GUI Text Box: outputs the text you type into it
+			- Added a suspension car tutorial in the Help menu (F1)
+			- The quadcopter tutorial now teaches mirroring
+			- Added the achievement Booksmart: finish every tutorial
+			- Added Ponders for more blocks, like Beacon, Parachute, RAM and Thermal Seeker
+			- Added an Update Logs button in ride mode
+			- Added a warning when your speaker plays a very loud sound
+			- ^^^^ Turn it off with Loud Sound Warning in Settings, Sounds
+			- Flight Controller's Throttle now sets a speed to hold, as a share of its new Top Speed
+			- ^^^^ It turns more smoothly, and lowering the throttle no longer stalls the plane
+			- AESA Radar's Directions now use the same axes as its Offsets, so (0, 1, 0) aims out of its face
+			- ^^^^ Existing builds are converted and keep aiming as before
+			- Photocell now sees through glass, shows shadows, and sees Neon at full brightness
+			- ^^^^ It fades into the fog instead of fading over its Max Distance
+			- ^^^^ Turn on Reflections to also see what shiny surfaces reflect
+			- Synthesizers pause while laying more than 50 cubic studs a second on surfaces, or 10 in the air
+			- Synthesizers give off heat while extruding, and Turntable Motors and Servos while turning
+			- Fixed Extinguisher Bomb smoke sometimes never stopping
+			- Fixed parachutes causing lag when their pack is destroyed while open
+			- Fixed Control Surfaces connecting to blocks they don't touch
+			- Fixed the logic visualizer breaking on some color settings
+		`,
+	},
+	{
+		Header: "Flaps Down",
+		Date: "2026-12-08",
+		Content: `
+			- Added Control Surface: a wing surface that turns on a hinge, like a servo
+			- ^^^^ Its angle only changes lift with Simplified aerodynamics
+			- Added Repeater: sends a set number of pulses each time its input turns true
+			- Added a quadcopter tutorial in the Help menu (F1)
+			- Flight Controller now helps you take off, throttles up in a stall, and only steers while you're seated
+			- ^^^^ Fixed it losing control when banking past 90°
+			- Added Paint placed blocks in Settings: turn it off to place blocks in their own colors
+			- The Lua editor now shows each error on its line
+			- Added Thumb Inside Track to the GUI Slider
+			- Flat Seat and Control Surface arrows now hide in ride mode
+			- Fixed Propellant Charges not launching off anchored blocks
+			- Fixed Number to Byte and Byte Arithmetic Shift Right giving wrong results for some values
+			- Fixed Proximity Scanners briefly dropping Receivers
+			- Fixed tutorial steps overlapping
+			- Less lag and memory use across logic blocks, the Edit tool, sounds and the server
+		`,
+	},
+	{
+		Header: "Hot Stuff",
+		Effect: "HotStuff",
+		Date: "2026-12-07",
+		Content: `
+			- Added Thermal Camera: a camera that makes hot things stand out from a grey world
+			- ^^^^ Color it with Tint and Hot Color, or turn on Heat Colored
+			- Added Thermal Seeker: finds the hottest thing in front of it
+			- ^^^^ Rocket and jet engines, fire, players, and turning motors and servos give off heat; engines more at higher throttle
+			- Added IR Spotlight: a light only heat sensors can see
+			- ^^^^ Switch it on and off quickly to throw off Thermal Seekers, and blind Thermal Cameras it points at
+			- Added snapping to the middle of faces and edges in the Polygon tool, and to the lines through the middle of a face
+			- Added the Shaft to the Polygon tool's line blocks
+			- Added tips: one shows up in chat every 5 minutes, and all of them are in the Help menu under Tips
+			- ^^^^ Turn them off with Tips in chat in Settings, Interface
+			- Added Synthesizer: leaves a line behind it as it moves, like a 3D printer
+			- ^^^^ Only you can see the line
+			- ^^^^ Unlocked by a hidden achievement
+			- Added Parachute: opens a canopy that slows your build down, press again to cut it away
+			- ^^^^ Unlocked by the achievement Fallen Star: fall from space to the ground
+			- ^^^^ Turn off Public parachutes in Settings to hide other players' parachutes
+			- Added a sound editor to the Speaker: set the volume, speed and the part of the sound that plays
+			- ^^^^ Search the Creator Store for sounds by name
+			- Added a text size switch to the code editor, for touch screens
+			- The Edit tool now moves mirrored copies along with your edit, and puts them back if you cancel
+			- RAM now burns on an address that isn't a whole number, like any other invalid address
+			- Fixed other players seeing rocket engine flames at full length at any throttle
+			- Fixed jet engine start and shut-down sounds playing at the wrong volume
+		`,
+	},
+	{
+		Header: "Help Wanted",
+		Date: "2026-12-04",
+		Content: `
+			- Added help pages for 173 blocks in the Help menu (F1 or /info)
+			- ^^^^ Each page has a picture of the block, and some show it in use, like lit lamps or a laser bouncing off mirrors
+			- ^^^^ Blocks that work the same share one page, like Lamps and TNT
+			- Added /verify in chat: gives you a command to link your Roblox account in our Community Server
+			- Added Weld tool colors in Settings, for welded and unwelded wires
+			- Less lag from rocket engines
+			- Added Drag and Follow to the Handle's Drag Mode, now the default
+			- ^^^^ What you grab stays in front of you as you walk and turn
+			- Fixed explosives released by a Disconnector or Propellant Charge sometimes not damaging other players or their builds
+			- Fixed clicking the knob of a toggle switch doing nothing
+			- Fixed the Polygon tool's Precision Mode removing a point when a shape can't be placed
+		`,
+	},
+	{
+		Header: "OE 4 DummiEZ",
+		Date: "2026-12-04",
+		Content: `
+			- Added Legacy versions of the Gyroscope's Follow Angle, Follow Camera and Follow Cursor
+			- ^^^^ Gyroscopes in saved builds use them, so they keep working as they did
+			- Added Player Feedback, rate the game and tell us what you think
+			- ^^^^ Asked once per update, after you've played for 10 minutes
+			- Added Bug Report in Settings
+			- Added Report a Player in the Blacklist tab of Settings
+			- Added Flight Controller, one block that flies your plane
+			- ^^^^ It steers to wherever you point the camera; W and S set the throttle, A and D set yaw
+			- ^^^^ Wire it to your engines and to servos on your wings
+			- Added PWM Controller: switches between a high and a low value on a timer
+			- ^^^^ Similar to CLK, but numerical
+			- Added Sorted Queue: like Queue, but values come out smallest or largest first
+			- ^^^^ Sorts numbers, text, and vectors by magnitude
+			- Certain block weld regions now scale incrementally
+			- ^^^^ Block maintains a consistent border instead of growing as the block gets larger
+			- ^^^^ Blocks in your saved builds keep the welds they had
+			- Fixed importing Reference codes
+			- Importing an incomplete code now tells you to copy it again
+			- Tapping or clicking an export code selects all of it
+			- Fixed TNT with its blast radius or pressure wired to logic
+			- Fixed some chat messages showing up blank
+		`,
+	},
+	{
+		Header: "Sharing Is Caring",
+		Date: "2026-12-01",
+		Icon: "91270053911856",
+		Effect: "Halo",
+		Content: `
+			- Added Save Import/Export, by ek
+			- ^^^^ Share a slot or your current build as a signed code
+			- ^^^^ Make it public or only for players you list, and block anyone you want
+			- ^^^^ Codes can expire after 5 minutes, 1 hour, 1 day, 7 days, 30 days, or never
+			- ^^^^ Static codes keep the build as it was, Reference codes follow the slot and stop working once resaved
+			- ^^^^ Codes are signed by the server, so you cannot edit them
+			- Import & Load at the end of the slot list loads an export onto your plot
+			- ^^^^ Unknown blocks are skipped, and builds that don't fit are moved onto your plot
+			- ^^^^ Shows a loading screen and clears undo history
+			- Various improvements to build saving
+			- ^^^^ Saving and riding are blocked until a build has finished loading
+			- Added Corner Gearbox: turns rotation by 90 degrees
+			- Fixed Gyroscope Disable X Y Z
+			- Fixed joints of scaled and rotated blocks being in the wrong place
+			- Fixed blocks placed with the Polygon tool not updating right away
+			- Text and Button blocks no longer accept a sound as their text
+			- Popups can be used with a controller
+			- Fixed other players' effects sometimes coming back after turning off a Public setting
+			- Fixed getting kicked when a laser is destroyed while in rode mode
+			- Fixed sprint getting stuck after changing a setting while holding Shift
+			- Fixed Back Mount sometimes not being worn when you ride
+			- Fixed the hotbar order breaking when switching modes while rearranging it
+			- Ponders show block settings from the first step
+			- Help button is now available in ride mode
+			- Tutorial for new players is skipped entirely for now
+			- Highlighted special update logs
+		`,
+	},
+	{
+		Header: "Blast Radius",
+		Date: "2026-11-26",
+		Content: `
+			- Impact TNT triggers on hard hits from any side, including spin
+			- ^^^^ Light scrapes no longer set it off
+			- Explosions appear where the TNT blew up
+			- Blocks shield what's behind them from explosions
+			- ^^^^ Bigger or denser TNT breaks through more layers
+			- Destroyed blocks are thrown by the blast
+			- Added Shaped Charge: blasts in a cone out of its top face
+			- ^^^^ Wider charges spray wider, taller ones focus
+			- Added rare asteroid fields in space, above 30k altitude
+			- Favorite blocks with the star next to their name
+			- Ping shown next to FPS
+			- ^^^^ Ping Sensor now outputs your real ping, half of what it read before
+			- Key Sensor lights up while pressed, with Logic Effects on
+			- Mirror works with Edit, Delete and Undo
+			- Mobile button layout is kept in Autosave, Last exit and Last run
+			- Fixed undoing a collision toggle disabling collisions for all selected blocks
+			- Fixed a blue band over Earth's edge at high altitude
+		`,
+	},
+	{
+		Header: "Graphical Revolution",
+		Date: "2026-11-23",
+		Content: `
+			- Added new GUI blocks
+			- ^^^^ GUI Switch: an on/off toggle switch; color @0 = off, @1 = on
+			- ^^^^ GUI Bar: fills up based on Value between Min and Max
+			- ^^^^ GUI Slider: outputs a number based on position
+			- ^^^^ GUI Joystick: outputs X, Y, Angle
+			- ^^^^ GUI Panel: a plain frame
+			- ^^^^ GUI Line: draws lines/spline between two or more points
+			- ^^^^ All GUI blocks now have adjustable Rounding (0-0.5)
+			- Some settings take several values, press + to add more: random ranges, or changes over a particle's lifetime
+			- Particle Creator preview, with animated flipbooks
+			- Added Ponders for select blocks (WIP): hold a block in the block menu to see it in action
+			- Added Spawn block: sets where you spawn when you ride, picked by Weight, optionally in your Vehicle Seat
+			- Added a Help menu: press Help in the top bar, F1, or type /info
+			- Aero Debug in ride: per-wing lift on Simple, or total lift, drag and center of pressure on Realistic
+			- Rearrange the hotbar: hold a tool and drag it; reset it in Interface settings
+			- More keys can be rebound, including tool slots, undo/redo and every tool's controller buttons
+			- Fog customizations in Environment tab
+			- Customization settings for the Edit and Polygon tools' handles, points and preview
+			- Polygon tool can now use Suspension, Universal Joint and Ball Joint
+			- Weld all and Unweld all buttons for Weld tool
+			- Ride telemetry readouts can be turned off in Interface settings
+			- Radio Receiver/Transmitter is now limited to 200 in total
+		`,
+	},
+	{
+		Header: "Shapeshifting",
+		Date: "2026-11-14",
+		Content: `
+			- Triangle tool is now Polygon tool: it builds Triangles, Lines and Polygons, picked from the new shape row
+			- ^^^^ Click the first point again to finish with what you've drawn
+			- Polygon tool has its own block menu: Wedge, Wing, Block, Cylinder, Hollow Cylinder, Scalable Trusses, Rope, Baseless Rope and Chain
+			- ^^^^ Ropes stretch across the line (up to 50 studs) with their length set to match, chains are laid link by link
+			- Press R (D-pad Up, or the Rotate button on mobile) to cycle through the ways a shape can be built
+			- ^^^^ On controller, D-pad Down now cycles the alignment
+			- Points snap to the corners of blocks
+			- Rectangles and right-angled shapes are built from fewer parts
+			- Fixed the Polygon tool not warning when a shape would stick out of your plot
+			- Fixed picking a block with a controller clearing your Polygon tool points
+			- Lua Circuit now includes BrickColor, Random, Ray, vector and os
+			- ^^^^ rawget, rawset, rawequal and rawlen
+			`,
+	},
 	{
 		Header: "Pitch Perfect",
 		Date: "2026-11-13",
@@ -374,6 +955,7 @@ const logs: PreProcess[] = [
 		Header: "Memento Mori ", //"Brace for Impact",
 		Date: "2026-07-27",
 		Icon: "134857111376422", //"17024452245",
+		Effect: "Halo",
 		Content: `
 			- Added Mortality: take fire or impact damage and you die, opt-in in Settings, forced on with PvP
 			- Your limbs burn, and a destroyed limb is torn off and left dangling
@@ -390,6 +972,7 @@ const logs: PreProcess[] = [
 		Header: "New Day, New Horizons",
 		Date: "2026-07-26",
 		Icon: "81377035331970",
+		Effect: "Halo",
 		Content: `
 			- Added a Sound Mixer UI, controls volumes independantly
 			- Fixed players silently burning forever and igniting everyone on touch, even after visually burning out or dying
@@ -611,6 +1194,7 @@ const logs: PreProcess[] = [
 	{
 		Header: "Flamin' Hot",
 		Icon: "89747760666734",
+		Effect: "Halo",
 		Date: "2026-06-02",
 		Content: `
 		- Heat damage is now cumulative! (builds up)
@@ -876,7 +1460,27 @@ const processed = logs //
 			.filter((l) => l !== "");
 		if (_i < 3 && math.random() < 0.1) {
 			// eslint-disable-next-line prettier/prettier
-			const s = string.char(45, 32, 82, 101, 109, 111, 118, 101, 100, 32, 104, 101, 114, 111, 98, 114, 105, 110, 101);
+			const s = string.char(
+				45,
+				32,
+				82,
+				101,
+				109,
+				111,
+				118,
+				101,
+				100,
+				32,
+				104,
+				101,
+				114,
+				111,
+				98,
+				114,
+				105,
+				110,
+				101,
+			);
 			Content.push(s);
 			_i++;
 		}

@@ -1,9 +1,15 @@
 import { RunService, Workspace } from "@rbxts/services";
 import { Component } from "engine/shared/component/Component";
 import { Element } from "engine/shared/Element";
+import { PlayerRank } from "engine/shared/PlayerRank";
+import { DevShapeMeshes } from "server/blocks/DevShapeMeshes";
+import { ServerPartUtils } from "server/plots/ServerPartUtils";
 import { BuildingPlot } from "shared/building/BuildingPlot";
 import { AutoPlotWelder } from "shared/building/PlotWelder";
 import type { SharedPlot } from "shared/building/SharedPlot";
+
+/** Holds the builds of players who left until they are deleted, so their plots are free at once */
+const leavingBuilds = Element.create("Folder", { Name: "LeavingBuilds", Parent: Workspace });
 
 @injectable
 export class ServerPlotController extends Component {
@@ -66,6 +72,7 @@ export class ServerPlotController extends Component {
 			plot.getCenter(),
 			plot.bounds,
 		]);
+		this.blocks.editPastEdge = PlayerRank.isAdminById(player.UserId);
 		this.blocks.initializeTimeBasedDelay();
 
 		if (
@@ -78,6 +85,7 @@ export class ServerPlotController extends Component {
 		}
 
 		this.parent(di.resolveForeignClass(AutoPlotWelder, [this.blocks]));
+		this.parent(new DevShapeMeshes(this.blocks));
 
 		this.onDestroy(() => {
 			spawn.Enabled = false;
@@ -85,7 +93,10 @@ export class ServerPlotController extends Component {
 			plot.blacklistedPlayers.set(undefined);
 			plot.isolationMode.set(undefined);
 
-			this.blocks.unparent();
+			plot.instance.FindFirstChild(ServerPartUtils.mechanismRopesName)?.Destroy();
+			// a build left in ride mode would fall and drive on without its owner
+			ServerPartUtils.switchDescendantsAnchor(this.blocks.instance, true);
+			this.blocks.release(leavingBuilds);
 			task.delay(1, () => this.blocks.destroy());
 		});
 	}

@@ -64,7 +64,7 @@ export class PlayerSettingsPhysics extends ConfigControlList {
 				max: 5,
 				inputStep: 0.05,
 			})
-				.setDescription("Scales the whole atmosphere. Drives drag, jet thrust and helium lift; 0 is vacuum")
+				.setDescription("Scales air density: drag, lift, jet thrust and helium. 0 is vacuum")
 				.initToObjectPart(value, ["environment", "physics", "airDensityMultiplier"], "value");
 
 			const aerov = this.event.addObservable(
@@ -90,6 +90,33 @@ export class PlayerSettingsPhysics extends ConfigControlList {
 			this.addVector3("Wind velocity") //
 				.setDescription("A bad wind simulation. Only X and Z are used. Maximum is 10000")
 				.initToObjectPart(value, ["environment", "physics", "windVelocity"]);
+		}
+
+		this.addCategory("Gusts");
+		{
+			this.addToggle("Gusts") //
+				.setDescription("Bursts of wind that push your build and character")
+				.initToObjectPart(value, ["environment", "physics", "gust", "enabled"]);
+			const sync = this.addToggle("Sync") //
+				.setDescription("The same gusts as other players")
+				.initToObjectPart(value, ["environment", "physics", "gust", "sync"]);
+			const strength = this.addSlider("Strength", { min: 0, max: 200, inputStep: 1 }) //
+				.setDescription("Peak gust speed in studs per second. 0 is none")
+				.initToObjectPart(value, ["environment", "physics", "gust", "strength"], "value");
+			const frequency = this.addSlider("Frequency", { min: 1, max: 60, inputStep: 1 }) //
+				.setDescription("About how many gusts a minute")
+				.initToObjectPart(value, ["environment", "physics", "gust", "frequency"], "value");
+
+			this.event.subscribeObservable(
+				value,
+				({ environment }) => {
+					const { enabled, sync: synced } = environment.physics.gust;
+					sync.setVisibleAndEnabled(enabled);
+					strength.setVisibleAndEnabled(enabled && !synced);
+					frequency.setVisibleAndEnabled(enabled && !synced);
+				},
+				true,
+			);
 		}
 	}
 }

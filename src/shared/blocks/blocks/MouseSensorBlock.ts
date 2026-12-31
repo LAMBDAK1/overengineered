@@ -1,8 +1,9 @@
-import { RunService, UserInputService, Workspace } from "@rbxts/services";
+import { RunService, UserInputService } from "@rbxts/services";
 import { PerFrame } from "engine/shared/PerFrame";
 import { BlockLogic } from "shared/blockLogic/BlockLogic";
 import { BlockCreation } from "shared/blocks/BlockCreation";
 import { GameDefinitions } from "shared/data/GameDefinitions";
+import { PerspectiveService } from "shared/PerspectiveService";
 import type { CursorService } from "client/CursorService";
 import type { BlockLogicArgs, BlockLogicFullBothDefinitions } from "shared/blockLogic/BlockLogic";
 import type { BlockBuilder } from "shared/blocks/Block";
@@ -34,7 +35,7 @@ const definition = {
 		},
 		angle: {
 			displayName: "Angle around the center",
-			unit: "Degrees",
+			unit: "Radians",
 			types: ["number"],
 		},
 		direction: {
@@ -99,7 +100,7 @@ class Logic extends BlockLogic<typeof definition> {
 
 		// everything but the wheel and the unit is the same for every sensor, so it is read once per frame
 		const shared = (pointer ??= new PerFrame(() => {
-			const camera = Workspace.CurrentCamera;
+			const camera = PerspectiveService.camera();
 			const relaPos = UserInputService.GetMouseLocation().div(camera!.ViewportSize);
 
 			let world: { direction: Vector3; angle3d: Vector3; position3d: Vector3 } | undefined;
@@ -144,11 +145,56 @@ class Logic extends BlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page(
+	(article) => {
+		article.addPage("On the screen");
+		{
+			article.addHeader("Position and the wheel");
+			article.addBody(
+				"<b>Position</b> X and Y give where your cursor is on the screen, from 0 to 1. 0, 0 is the top left corner and 1, 1 the bottom right.",
+			);
+			article.addBody(
+				"Position Z is the scroll wheel. It is 0 except on the frame the wheel turns, and its sign shows which way it turned.",
+			);
+			article.addBody(
+				"<b>Angle around the center</b> is the angle from the middle of the screen to the cursor. It is 0 straight to the right and increases counterclockwise. It goes from -180 to 180 degrees (-π to π radians).",
+			);
+			article.addBody(
+				"The angle is measured in the 0 to 1 screen space. So the top right corner is always at 45 degrees, whatever the screen's shape.",
+			);
+			article.addBody("<b>Unit</b> picks degrees or radians for this output only.");
+		}
+		article.addPage("In the world");
+		{
+			article.addHeader("Where the cursor points");
+			article.addBody(
+				"<b>3D Direction</b> is the direction from your camera through the cursor, with a length of 1.",
+			);
+			article.addBody(
+				"<b>3D Angle of direction</b> is that same direction as angles: X tilts up and down, Y turns left and right. It is always in radians.",
+			);
+			article.addBody(
+				"<b>3D Position</b> is the point in the world under the cursor, in studs, in the same coordinates as the GPS block.",
+			);
+		}
+		article.addPage("Buttons");
+		{
+			article.addHeader("Mouse buttons");
+			article.addBody(
+				"<b>Left Click</b>, <b>Right Click</b> and <b>Middle Click</b> are true while that mouse button is held.",
+			);
+			article.addBody("Only your own mouse counts.");
+		}
+	},
+	{ related: ["gpssensor"] },
+);
+
 export const MouseSensorBlock = {
 	...BlockCreation.defaults,
 	id: "mousesensor",
 	displayName: "Mouse Sensor",
 	description: "Returns some data about the mouse cursor",
+	page,
 
 	logic: { definition, ctor: Logic },
 } as const satisfies BlockBuilder;

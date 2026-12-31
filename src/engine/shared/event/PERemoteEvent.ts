@@ -1,6 +1,8 @@
 import { Players, ReplicatedStorage, RunService } from "@rbxts/services";
+import { RemoteCodec } from "engine/shared/event/RemoteCodec";
 import { ArgsSignal } from "engine/shared/event/Signal";
 import { Strings } from "engine/shared/fixes/String.propmacro";
+import type { t } from "engine/shared/t";
 
 export type CreatableRemoteEvents = "UnreliableRemoteEvent" | "RemoteEvent";
 export type CreatableRemoteFunctions = "RemoteFunction";
@@ -30,6 +32,14 @@ type CustomRemoteFunctionBase<TArgToClient, TArgToServer, TRet = void> = Instanc
 type CustomRemoteEvent<TArg> = CustomRemoteEventBase<TArg, TArg>;
 
 type RemoteName = string | Instances[CreatableRemoteEvents | CreatableRemoteFunctions];
+
+export namespace RemoteTraffic {
+	/**
+	 * @server Every call a client makes to any remote below, before its handler runs, with the remote's name and the
+	 * argument exactly as sent: untrusted, unchecked by any type yet
+	 */
+	export const received = new ArgsSignal<[player: Player, remote: string, arg: unknown]>();
+}
 
 abstract class PERemoteEvent<TEvent extends Instance> {
 	protected readonly event: TEvent;
@@ -76,6 +86,7 @@ export class C2SRemoteEvent<TArg = undefined> extends PERemoteEvent<CustomRemote
 
 		if (RunService.IsServer()) {
 			this.event.OnServerEvent.Connect((player, arg) => {
+				RemoteTraffic.received.Fire(player, this.event.Name, arg);
 				try {
 					this.invoked.Fire(player, arg);
 				} catch (err) {
@@ -313,6 +324,7 @@ export class C2S2CRemoteFunction<TArg = undefined, TResp extends Response = Resp
 
 		if (RunService.IsServer()) {
 			this.event.OnServerInvoke = (player, arg) => {
+				RemoteTraffic.received.Fire(player, this.event.Name, arg);
 				if (!this.invoked) {
 					return { success: false, message: `Event ${name} was not subscribed to` };
 				}
@@ -323,6 +335,10 @@ export class C2S2CRemoteFunction<TArg = undefined, TResp extends Response = Resp
 					return { success: false, message: tostring(err ?? "") };
 				}
 			};
+			// Destroy keeps the callback, which holds this object and so the instance: neither is ever collected
+			this.event.Destroying.Once(() => {
+				this.event.OnServerInvoke = undefined;
+			});
 		}
 	}
 
@@ -395,7 +411,9 @@ export class C2CRemoteEvent<TArg = undefined> extends PERemoteEvent<
 		super(name, eventType);
 
 		if (RunService.IsServer()) {
-			this.event.OnServerEvent.Connect((sender, { arg, players }) => {
+			this.event.OnServerEvent.Connect((sender, payload) => {
+				RemoteTraffic.received.Fire(sender, this.event.Name, payload);
+				const { arg, players } = payload;
 				for (const player of players) {
 					if (player === sender) continue;
 					this.event.FireClient(player, arg);
@@ -435,21 +453,38 @@ export class A2SRemoteEvent<TArg = undefined> extends PERemoteEvent<CustomRemote
 	/** @server */
 	readonly invoked = this._invoked.asReadonly();
 
-	constructor(name: string, eventType: CreatableRemoteEvents = "RemoteEvent") {
+	/** @param schema sends the argument written by `RemoteCodec`; one that does not decode arrives as `undefined` */
+	constructor(
+		name: string,
+		eventType: CreatableRemoteEvents = "RemoteEvent",
+		private readonly schema?: t.Type<TArg>,
+	) {
 		super(name, eventType);
 
 		if (RunService.IsServer()) {
-			this.event.OnServerEvent.Connect((player, arg) => {
-				this._invoked.Fire(player, arg);
+			this.event.OnServerEvent.Connect((player, payload) => {
+				const arg = schema ? A2SRemoteEvent.decode(payload, schema) : payload;
+				RemoteTraffic.received.Fire(player, this.event.Name, arg);
+				this._invoked.Fire(player, arg as TArg);
 			});
 		}
+	}
+
+	private static decode(payload: unknown, schema: t.Type<unknown>): unknown {
+		if (!typeIs(payload, "table")) return undefined;
+
+		const { data, refs } = payload as { data?: unknown; refs?: unknown };
+		if (!typeIs(data, "buffer") || !typeIs(refs, "table")) return undefined;
+
+		const [ok, arg] = pcall(() => RemoteCodec.decode(data, refs as (Instance | undefined)[], schema));
+		return ok ? arg : undefined;
 	}
 
 	send(arg: TArg): void {
 		this._senderInvoked.Fire(arg);
 
 		if (RunService.IsClient()) {
-			this.event.FireServer(arg);
+			this.event.FireServer((this.schema ? RemoteCodec.encode(arg, this.schema) : arg) as TArg);
 		} else if (RunService.IsServer()) {
 			this._invoked.Fire(undefined, arg);
 		}
@@ -466,15 +501,21 @@ export class A2OCRemoteEvent<TArg = undefined> extends PERemoteEvent<
 > {
 	/** @client */
 	readonly invoked = new ArgsSignal<[arg: TArg, sender?: Player]>();
+	/** @server */
+	private readonly relayChecks: ((sender: Player, target: Player, arg: unknown) => boolean)[] = [];
 
 	constructor(name: RemoteName, eventType: CreatableRemoteEvents) {
 		super(name, eventType);
 
 		if (RunService.IsServer()) {
 			this.event.OnServerEvent.Connect((sender, payload) => {
+				RemoteTraffic.received.Fire(sender, this.event.Name, payload);
 				if (!typeIs(payload, "table")) return; // to allow deconstruction
 				const { arg, target } = payload;
 				if (!typeIs(target, "Instance") || !target.IsA("Player")) return; // bad args cause errors
+				for (const check of this.relayChecks) {
+					if (!check(sender, target, arg)) return;
+				}
 				this.event.FireClient(target, { sender, arg });
 			});
 		} else if (RunService.IsClient()) {
@@ -494,5 +535,13 @@ export class A2OCRemoteEvent<TArg = undefined> extends PERemoteEvent<
 				this.event.FireServer({ target, arg });
 			}
 		}
+	}
+
+	/** Relays a client's send only while every check passes */
+	addRelayCheck(check: (sender: Player, target: Player, arg: unknown) => boolean): this {
+		if (!RunService.IsServer()) return this;
+
+		this.relayChecks.push(check);
+		return this;
 	}
 }

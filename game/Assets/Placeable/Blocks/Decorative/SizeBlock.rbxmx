@@ -11,7 +11,7 @@
       <token name="LevelOfDetail">0</token>
       <CoordinateFrame name="ModelMeshCFrame">
         <X>0</X>
-        <Y>0</Y>
+        <Y>48</Y>
         <Z>0</Z>
         <R00>1</R00>
         <R01>0</R01>
@@ -37,6 +37,7 @@
       <BinaryString name="SerializedOverrides">
       </BinaryString>
       <SharedString name="SlimHash">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
+      <SharedString name="SlimNormalizationData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
       <int64 name="SourceAssetId">-1</int64>
       <BinaryString name="Tags"></BinaryString>
       <OptionalCoordinateFrame name="WorldPivotData">
@@ -59,7 +60,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>132.5</X>
-          <Y>-16379.09</Y>
+          <Y>-16331.09</Y>
           <Z>45.5</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -229,7 +230,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>132.5</X>
-          <Y>-16379.09</Y>
+          <Y>-16331.09</Y>
           <Z>45.5</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -315,7 +316,7 @@
       </Properties>
       <Item class="SurfaceGui" referent="4">
         <Properties>
-          <string name="Name">Front</string>
+          <string name="Name">Back</string>
           <bool name="Active">true</bool>
           <Ref name="Adornee">null</Ref>
           <bool name="AlwaysOnTop">false</bool>
@@ -329,7 +330,7 @@
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
           <bool name="ClipsDescendants">true</bool>
           <bool name="Enabled">true</bool>
-          <token name="Face">5</token>
+          <token name="Face">2</token>
           <token name="InputSinkEnabled">0</token>
           <float name="LightInfluence">1</float>
           <float name="MaxDistance">1000</float>
@@ -453,7 +454,7 @@
       </Item>
       <Item class="SurfaceGui" referent="6">
         <Properties>
-          <string name="Name">Back</string>
+          <string name="Name">Left</string>
           <bool name="Active">true</bool>
           <Ref name="Adornee">null</Ref>
           <bool name="AlwaysOnTop">false</bool>
@@ -467,7 +468,7 @@
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
           <bool name="ClipsDescendants">true</bool>
           <bool name="Enabled">true</bool>
-          <token name="Face">2</token>
+          <token name="Face">3</token>
           <token name="InputSinkEnabled">0</token>
           <float name="LightInfluence">1</float>
           <float name="MaxDistance">1000</float>
@@ -591,7 +592,7 @@
       </Item>
       <Item class="SurfaceGui" referent="8">
         <Properties>
-          <string name="Name">Top</string>
+          <string name="Name">Right</string>
           <bool name="Active">true</bool>
           <Ref name="Adornee">null</Ref>
           <bool name="AlwaysOnTop">false</bool>
@@ -605,7 +606,7 @@
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
           <bool name="ClipsDescendants">true</bool>
           <bool name="Enabled">true</bool>
-          <token name="Face">1</token>
+          <token name="Face">0</token>
           <token name="InputSinkEnabled">0</token>
           <float name="LightInfluence">1</float>
           <float name="MaxDistance">1000</float>
@@ -867,7 +868,7 @@
       </Item>
       <Item class="SurfaceGui" referent="12">
         <Properties>
-          <string name="Name">Left</string>
+          <string name="Name">Front</string>
           <bool name="Active">true</bool>
           <Ref name="Adornee">null</Ref>
           <bool name="AlwaysOnTop">false</bool>
@@ -881,7 +882,7 @@
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
           <bool name="ClipsDescendants">true</bool>
           <bool name="Enabled">true</bool>
-          <token name="Face">3</token>
+          <token name="Face">5</token>
           <token name="InputSinkEnabled">0</token>
           <float name="LightInfluence">1</float>
           <float name="MaxDistance">1000</float>
@@ -1005,7 +1006,7 @@
       </Item>
       <Item class="SurfaceGui" referent="14">
         <Properties>
-          <string name="Name">Right</string>
+          <string name="Name">Top</string>
           <bool name="Active">true</bool>
           <Ref name="Adornee">null</Ref>
           <bool name="AlwaysOnTop">false</bool>
@@ -1019,7 +1020,7 @@
           <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
           <bool name="ClipsDescendants">true</bool>
           <bool name="Enabled">true</bool>
-          <token name="Face">0</token>
+          <token name="Face">1</token>
           <token name="InputSinkEnabled">0</token>
           <float name="LightInfluence">1</float>
           <float name="MaxDistance">1000</float>
@@ -1159,7 +1160,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>132.49983</X>
-          <Y>-16379.09</Y>
+          <Y>-16331.09</Y>
           <Z>45.5</Z>
           <R00>0</R00>
           <R01>0</R01>

@@ -8,18 +8,23 @@ import {
 } from "engine/shared/event/PERemoteEvent";
 import { ArgsSignal } from "engine/shared/event/Signal";
 import { Instances } from "engine/shared/fixes/Instances";
+import { t } from "engine/shared/t";
+import { MalformedRemote } from "shared/remotes/MalformedRemote";
 import type { BlockDamage } from "engine/shared/BlockDamageController";
+import type { GameMaterialId } from "engine/shared/data/Materials";
 import type { BaseAchievementStats } from "server/Achievement";
 import type { MigrationResponse } from "server/database/ExternalDatabase";
 import type { PlayerBlockLimits } from "server/database/PlayerDatabase";
 import type { AchievementData } from "shared/AchievementData";
+import type { BlastCone } from "shared/BlastImpulse";
 import type { PlacedBlockConfig } from "shared/blockLogic/BlockConfig";
 import type { PublicEffectKey } from "shared/blocks/PublicEffects";
-import type { SpawnPosition } from "shared/SpawnPositions";
+import type { SpawnPosition, SpawnSpot } from "shared/SpawnPositions";
 
 declare global {
 	type BuildResponse = Response<{ readonly model: BlockModel }>;
-	type MultiBuildResponse = Response<{ readonly models: readonly BlockModel[] }>;
+	/** Uuids, as streaming sends the blocks later than the reply, and an instance not there yet arrives as nil */
+	type MultiBuildResponse = Response<{ readonly uuids: readonly BlockUuid[] }>;
 
 	/** Wire connect/disconnect reply — carries the server-computed config so the owner client can cache it. */
 	type LogicWireResponse = Response<{ readonly config: PlacedBlockConfig }>;
@@ -62,7 +67,7 @@ declare global {
 		readonly plot: PlotModel;
 		readonly blocks: readonly BlockModel[] | "all";
 		readonly color?: Color4;
-		readonly material?: Enum.Material;
+		readonly material?: GameMaterialId;
 	};
 	type NormalizeRootpartsRequest = {
 		readonly parts: BasePart[];
@@ -71,6 +76,7 @@ declare global {
 		readonly epicenter: Vector3;
 		readonly radius: number;
 		readonly pressure: number;
+		readonly cone?: BlastCone;
 	};
 	type EnvironmentBlacklistRequest = {
 		readonly isBanned: boolean;
@@ -111,6 +117,13 @@ declare global {
 			readonly enabled: boolean;
 		}[];
 	};
+	type RegroupRequest = {
+		readonly plot: PlotModel;
+		readonly datas: readonly {
+			readonly uuid: BlockUuid;
+			readonly group: string | undefined;
+		}[];
+	};
 
 	type PlayerUpdateSettingsRequest = PartialThrough<PlayerConfig>;
 	type PlayerUpdateDataRequest = {
@@ -133,6 +146,49 @@ declare global {
 	type PlayerLoadSlotRequest = {
 		readonly index: number;
 	};
+	type PlayerExportSlotRequest = {
+		/** `number` stores a static code on the server and answers with the short number it is found by */
+		readonly mode: "number" | "reference" | "static";
+
+		readonly creatorId: string;
+		readonly slotIndex: number | "current";
+
+		readonly whitelist: string[];
+		readonly blacklist: string[];
+		readonly isPublic: boolean;
+		readonly expiration: "5m" | "1h" | "1d" | "7d" | "30d" | "forever";
+	};
+	type PlayerImportSlotRequest = {
+		readonly payloadString: string;
+	};
+	type PlayerImportSlotValidateRequest = {
+		readonly payloadString: string;
+	};
+	type PlayerImportSlotValidateResponse = Response<{
+		readonly reqId: string;
+		readonly issues: {
+			/** Counts by id of the blocks the importer may not place: unknown, hidden or locked */
+			readonly invalidBlocks: Record<string, number>;
+			/** Why, by id, for the locked ones */
+			readonly lockedBlocks: Record<string, string>;
+			readonly wouldOverwrite: boolean;
+		};
+	}>;
+	type PlayerImportSlotExecuteRequest = {
+		readonly reqId: string;
+		readonly options: {
+			readonly skipInvalidBlocks: boolean;
+		};
+	};
+	type WarnErrorResponse = ErrorResponse & { readonly errorLevel?: "warn" }; // Allows it to return `success: false`, without causing an error (e.g., if the user cancelled)
+	type PlayerImportSlotExecuteResponse =
+		| WarnErrorResponse
+		| SuccessResponse<{
+				readonly configs: { readonly [k: string]: PlacedBlockConfig };
+				readonly wasShifted: boolean;
+				/** The blocks past what can be placed, which were left out: how many, by the reason */
+				readonly leftOut: Record<string, number>;
+		  }>;
 	type PlayerLoadSlotFromHistoryRequest = {
 		readonly databaseId: string;
 		readonly historyId: string;
@@ -161,66 +217,227 @@ export type AnnouncementPayload = {
 	readonly ttl?: number; // how many seconds a message is displayed for
 };
 
+/** public, a private server a player owns, or a reserved server */
+export type ServerKind = "public" | "private" | "reserved";
+
 export type ServerRosterEntry = {
 	readonly jobId: string;
+	/** absent from a server older than the field */
+	readonly kind?: ServerKind;
 	readonly secondsAgo: number;
+	readonly players: number;
+	/** IATA code of the airport nearest the server's datacenter; empty when unknown */
+	readonly region: string;
+	/** the median ping of the players on it; absent with nobody on it, or from a server older than the field */
+	readonly pingMs?: number;
+	/** its physics ran well under its usual rate over the last minute */
+	readonly highLoad: boolean;
+	/** who is on it, as many as fit in its announcement; absent from a server older than the field */
+	readonly names?: readonly string[];
 };
+
+/** The admin panel's commands and the shape of their arguments, checked on the server before a handler runs */
+export const AdminCommandArgs = {
+	dataFor: t.number,
+	updateMeta: t.interface({ plrID: t.number }),
+	migrate: t.interface({ from: t.number, to: t.number }),
+	/** Delete player metadata */
+	wipeData: t.number,
+	unlockSlot: t.interface({ plrID: t.number, index: t.number }),
+	kick: t.interface({ plrID: t.number, displayReason: t.string, privateReason: t.string }),
+	ban: t.interface({
+		plrID: t.number,
+		/** Seconds, -1 permanent */
+		duration: t.number,
+		displayReason: t.string,
+		privateReason: t.string,
+	}),
+	unban: t.interface({ plrID: t.number }),
+	announce: t.interface({
+		payload: t.interface({
+			text: t.string,
+			display: t.union(t.const("chat"), t.const("popup"), t.const("both")),
+			ttl: t.number.orUndefined(),
+		}),
+		all: t.boolean,
+	}),
+	grantBlock: t.interface({ plrID: t.number, blockId: t.string, limit: t.number.orUndefined() }),
+	grantAchievement: t.interface({ plrID: t.number, achievementId: t.string }),
+	message: t.interface({ plrID: t.number, text: t.string }),
+	fling: t.interface({ plrID: t.number, speed: t.number }),
+	smite: t.interface({ plrID: t.number }),
+	joinServer: t.string,
+	serverList: t.undefined,
+} as const;
+type AdminCommandResults = {
+	readonly dataFor: Response<PlayerInitResponse>;
+	readonly migrate: Response<MigrationResponse>;
+	readonly serverList: Response<{ readonly servers: readonly ServerRosterEntry[] }>;
+};
+
+export type AdminCommand = keyof typeof AdminCommandArgs;
+export type AdminCommandArg<K extends AdminCommand> = t.Infer<(typeof AdminCommandArgs)[K]>;
+export type AdminCommandResult<K extends AdminCommand> = K extends keyof AdminCommandResults
+	? AdminCommandResults[K]
+	: Response;
+
+/** The survey's comment limit, in characters; the client stops typing there and the server refuses longer */
+export const SURVEY_MAX_CHARACTERS = 500;
+/** A bug report's limits, in characters; `details` is cut to fit rather than refused, since the player never typed it */
+export const BUG_REPORT_LIMITS = { topic: 100, body: 2000, details: 4000 } as const;
+/** How bad a bug is, as the player rates it; the server's allow list as well */
+export const bugSeverities = ["Cosmetic", "Minor", "Severe", "Game-Dead"] as const;
+export type BugSeverity = (typeof bugSeverities)[number];
+/** Distinct errors in one client batch; the client drops new ones past it and the server refuses a longer batch */
+export const MAX_ERRORS_PER_BATCH = 20;
+/** A player report's limits, in characters */
+export const PLAYER_REPORT_LIMITS = { reason: 100, body: 2000 } as const;
+
+/** Features whose use is counted for `game.server_stats`, the server's allow list as well */
+export const telemetryFeatures = ["update_log", "settings", "help", "ponder"] as const;
+export type TelemetryFeature = (typeof telemetryFeatures)[number];
+/** A run on a trigger course, as the server timed it; `startedAt` is `Workspace.GetServerTimeNow()` at the first marker */
+export type RideTimerRun = {
+	readonly course: string;
+	/** The folder in `Workspace.Triggers` that holds the course's markers */
+	readonly folder: string;
+	/** The course runs from the folder's last marker to `trigger00` */
+	readonly reversed: boolean;
+	readonly startedAt: number;
+	readonly lap: number;
+	readonly laps: number;
+	/** The marker the run goes to next; 0 once a lap's last marker is passed and the next lap waits for the first */
+	readonly next: number;
+	readonly cuts: number;
+	/** Seconds the cuts add to the time */
+	readonly penalty: number;
+	/** The build had a thrust block as it crossed the first marker; boosted and unboosted runs have separate leaderboards */
+	readonly boosted: boolean;
+};
+/** A course's best times this week, fastest first */
+export type RideTimerBoard = {
+	readonly course: string;
+	readonly boosted: boolean;
+	readonly entries: readonly { readonly name: string; readonly ms: number }[];
+	/** The receiving player's best this week, in milliseconds */
+	readonly own?: number;
+	/** The saved times could not be read, as in Studio for a place that was never published: these are this server's own */
+	readonly unavailable?: boolean;
+};
+
+/** Findings of the client's integrity checks, as bits of a sample's `state`; inlined, so the names never reach a client */
+export const enum SampleState {
+	Mover = 1,
+	Highlight = 2,
+	Script = 4,
+	Moved = 8,
+}
 
 export const CustomRemotes = {
 	initPlayer: new C2S2CRemoteFunction<undefined, Response<PlayerInitResponse>>("player_init"),
 	playerLoaded: new C2SRemoteEvent("player_loaded"),
+	/** The points the update cutscene looks at, streamed in round each for its sender until it sends an empty list; a later, shorter one drops the points it leaves out */
+	cutsceneFocus: new C2SRemoteEvent<readonly Vector3[]>("cutscene_focus"),
+	/** True before `playerLoaded` when the update cutscene is about to play, false once it has ended */
+	cutscenePlaying: new C2SRemoteEvent<boolean>("cutscene_playing"),
 
 	tutorial: {
 		finished: new C2SRemoteEvent("tutorial_finished"),
 		cancelled: new C2SRemoteEvent("tutorial_cancelled"),
 		skipped: new C2SRemoteEvent("tutorial_skipped"),
+		/** Each step a tutorial reaches, 0 as it starts: where players stop is the last step sent before `cancelled` */
+		progress: new C2SRemoteEvent<{
+			readonly tutorial: string;
+			readonly step: number;
+			readonly total: number;
+			readonly firstTime: boolean;
+		}>("tutorial_progress"),
+	},
+	/**
+	 * The player survey: 1-5 stars and an optional comment, filtered on the server and reported to Kafka without the
+	 * sender. Once per game version per player
+	 */
+	survey: {
+		submit: new C2S2CRemoteFunction<
+			{ readonly rating: number; readonly text: string; readonly device: InputType },
+			Response
+		>("survey_submit"),
+	},
+	/** A short-lived code the player redeems with /verify on Discord, sent to `game.account_link` with their id */
+	accountLink: {
+		request: new C2S2CRemoteFunction<undefined, Response<{ readonly code: string; readonly minutes: number }>>(
+			"account_link_request",
+		),
+	},
+	/** A player's bug report, sent to `game.bug_report` with their id; the server adds which server and when */
+	bugReport: {
+		submit: new C2S2CRemoteFunction<
+			{
+				readonly topic: string;
+				readonly body: string;
+				readonly details?: string;
+				readonly device: InputType;
+				readonly severity: BugSeverity;
+				/** A block's model is wrong: its shape, collision or look */
+				readonly modelError: boolean;
+			},
+			Response
+		>("bug_report_submit"),
+	},
+	/** One player reporting another on the same server, sent to `game.player_report`; the server adds when and where */
+	playerReport: {
+		submit: new C2S2CRemoteFunction<
+			{ readonly targetId: number; readonly reason: string; readonly body: string },
+			Response
+		>("player_report_submit"),
+	},
+	/** The image an id entered as a texture stands for: a decal's image, or the id itself when it already is one */
+	imageId: new C2S2CRemoteFunction<number, Response<{ readonly id: number }>>("image_id"),
+	/** What a client reports about itself (`ClientTelemetry`); the server checks and budgets every one */
+	telemetry: {
+		/** Script errors, merged on the client and sent at most once per batch */
+		errors: new C2SRemoteEvent<
+			readonly { readonly message: string; readonly stack: string; readonly count: number }[]
+		>("client_errors"),
+		/**
+		 * Once a minute: frames per second over a few seconds, memory, input device and graphics quality (0 = auto).
+		 * Also the client's check-in: `state` carries {@link SampleState} findings, and a finding sends one at once
+		 */
+		sample: new C2SRemoteEvent<{
+			readonly fps: number;
+			readonly memoryMb: number;
+			readonly device: InputType;
+			readonly quality: number;
+			readonly state: number;
+		}>("client_sample"),
+		/** Once a minute from the moment the player joins, sent by the ReplicatedFirst script `first/checkIn`, which loads nothing else */
+		checkIn: new C2SRemoteEvent("client_check_in"),
+		/** A feature the player opened themselves */
+		featureUsed: new C2SRemoteEvent<TelemetryFeature>("feature_used"),
+		/** A speaker of the sender's held its playback loudness over the threshold, once per sound it plays */
+		loudSpeaker: new C2SRemoteEvent<{
+			readonly block: BlockModel;
+			readonly peak: number;
+			readonly mean: number;
+		}>("loud_speaker"),
+		/** A speaker of the sender's went over the blocking loudness, so its sound is stopped and blocked for them */
+		tooLoudSpeaker: new C2SRemoteEvent<{ readonly block: BlockModel }>("too_loud_speaker"),
 	},
 
 	admin: {
-		adminDataFor: new C2S2CRemoteFunction<number, Response<PlayerInitResponse>>("player_init_admin"),
+		/** Every `AdminCommandArgs` command; send through `sendAdminCommand` */
+		command: new C2S2CRemoteFunction<{ readonly command: AdminCommand; readonly args: unknown }, Response>(
+			"adm_command",
+		),
 		adminToggleMimic: new C2S2CRemoteFunction<boolean, Response>("adm_toggle_mimic"), // Toggle avatar mimic
-		adminUpdateMeta: new C2S2CRemoteFunction<{ plrID: number }, Response>("adm_update_meta"), // Get and Set
-		adminMigrate: new C2S2CRemoteFunction<{ from: number; to: number }, Response<MigrationResponse>>(
-			"adm_migration_request",
-		),
-		adminWipeData: new C2S2CRemoteFunction<number, Response>("adm_wipe_meta"), // Delete player metadata
-		adminUnlockSlot: new C2S2CRemoteFunction<{ plrID: number; index: number }, Response>("adm_unlock_slot"),
-		adminKickPlayer: new C2S2CRemoteFunction<
-			{
-				plrID: number;
-				displayReason: string;
-				privateReason: string;
-			},
-			Response
-		>("adm_kick_player"),
-		adminBanPlayer: new C2S2CRemoteFunction<
-			{
-				plrID: number;
-				duration: number; // seconds, -1 permanent
-				displayReason: string;
-				privateReason: string;
-			},
-			Response
-		>("adm_ban_player"),
-		adminUnbanPlayer: new C2S2CRemoteFunction<{ plrID: number }, Response>("adm_unban_player"),
-		adminAnnounce: new C2S2CRemoteFunction<{ payload: AnnouncementPayload; all: boolean }, Response>(
-			"adm_announce",
-		),
-		adminGrantBlock: new C2S2CRemoteFunction<{ plrID: number; blockId: string; limit?: number }, Response>(
-			"adm_grant_block",
-		),
-		adminMessagePlayer: new C2S2CRemoteFunction<{ plrID: number; text: string }, Response>("adm_message_player"),
-		adminJoinServer: new C2S2CRemoteFunction<string, Response>("adm_join_server"),
-		adminServerList: new C2S2CRemoteFunction<
-			undefined,
-			Response<{ readonly servers: readonly ServerRosterEntry[] }>
-		>("adm_server_list"),
 	},
 
 	chat: {
 		systemMessage: new S2CRemoteEvent<string>("chat_sysmsg", "RemoteEvent"),
 		announcePopup: new S2CRemoteEvent<{ readonly text: string }>("announce_popup", "RemoteEvent"),
 		privateMessage: new S2CRemoteEvent<{ readonly text: string }>("admin_pm", "RemoteEvent"),
+		/** An admin flung this player: their client owns the character, so it sets the velocity itself */
+		flung: new S2CRemoteEvent<{ readonly velocity: Vector3; readonly spin: Vector3 }>("admin_flung", "RemoteEvent"),
 	},
 	/** Server → other clients: a player turned these public settings off, so stop what their blocks are playing */
 	publicEffectsDisabled: new S2CRemoteEvent<{ readonly userId: number; readonly keys: readonly PublicEffectKey[] }>(
@@ -228,6 +445,8 @@ export const CustomRemotes = {
 		"RemoteEvent",
 	),
 	updateSaves: new S2CRemoteEvent<readonly SlotMeta[]>("pl_save_update", "RemoteEvent"),
+	/** Server → client: the player's custom spawn is named this, filtered; empty where the filter failed */
+	customSpawnNamed: new S2CRemoteEvent<string>("pl_spawn_named", "RemoteEvent"),
 	updateBlockLimits: new S2CRemoteEvent<PlayerBlockLimits>("pl_blocks_update", "RemoteEvent"),
 	/** Server → client: a player row that failed to load came back and replaces the client's data */
 	playerDataRecovered: new S2CRemoteEvent<PlayerDataResponse>("pl_data_recovered", "RemoteEvent"),
@@ -256,6 +475,31 @@ export const CustomRemotes = {
 		),
 		isAfk: new C2SRemoteEvent<boolean>("pl_achs_isAfk"),
 	},
+	/** The trigger course timer; the server times every run from its own trigger touches, less the runner's `lost` */
+	rideTimer: {
+		/** A run started, passed a marker, began a lap or was given a corner cut */
+		run: new S2CRemoteEvent<RideTimerRun>("ride_timer_run", "RemoteEvent"),
+		/** The run was abandoned: the player left ride mode */
+		cancelled: new S2CRemoteEvent("ride_timer_cancelled", "RemoteEvent"),
+		/** The run cut more corners than the course allows, or stayed out of bounds too long */
+		voided: new S2CRemoteEvent<
+			| { readonly course: string; readonly reason: "cuts"; readonly cuts: number; readonly max: number }
+			| { readonly course: string; readonly reason: "bounds"; readonly seconds: number }
+		>("ride_timer_voided", "RemoteEvent"),
+		/** The runner went out of bounds, and the run is cancelled at `cancelsAt` (server time); without it, back in bounds */
+		bounds: new S2CRemoteEvent<{ readonly course: string; readonly cancelsAt?: number }>(
+			"ride_timer_bounds",
+			"RemoteEvent",
+		),
+		/** The run reached its last marker, in milliseconds with the penalties; only a run without cuts is recorded */
+		finished: new S2CRemoteEvent<{ readonly course: string; readonly ms: number; readonly cuts: number }>(
+			"ride_timer_finished",
+			"RemoteEvent",
+		),
+		board: new S2CRemoteEvent<RideTimerBoard>("ride_timer_board", "RemoteEvent"),
+		/** Seconds the runner's physics has fallen behind real time since the run that began at `startedAt` */
+		lost: new C2SRemoteEvent<{ readonly startedAt: number; readonly seconds: number }>("ride_timer_lost"),
+	},
 
 	damageSystem: {
 		healthInit: new S2CRemoteEvent<{ block: BlockModel; health: number }[]>("block_damage_init", "RemoteEvent"),
@@ -265,10 +509,6 @@ export const CustomRemotes = {
 		),
 		/** Server → all clients: a block was destroyed (drives client reactions like TNT chains). */
 		broken: new S2CRemoteEvent<BlockModel>("block_broken"),
-	},
-
-	destructibles: {
-		hit: new C2SRemoteEvent<{ readonly model: Model }>("destructible_hit"),
 	},
 
 	physics: {
@@ -285,16 +525,26 @@ export const CustomRemotes = {
 		},
 	},
 	modes: {
-		set: new C2S2CRemoteFunction<{ readonly mode: PlayModes; readonly pos?: SpawnPosition }>(
-			"md_set",
-		).addMiddleware(PERemoteEventMiddlewares.rateLimiter(30, 60)),
+		set: new C2S2CRemoteFunction<{
+			readonly mode: PlayModes;
+			readonly pos?: SpawnPosition;
+			/** Used instead of `pos` */
+			readonly spot?: SpawnSpot;
+		}>("md_set").addMiddleware(PERemoteEventMiddlewares.rateLimiter(30, 60)),
 		setOnClient: new S2C2SRemoteFunction<PlayModes | undefined>("md_setc"),
+		/** Takes the sender's character off whatever seat or mount holds it */
+		detachCharacter: new C2S2CRemoteFunction("md_detach"),
 		ride: {
 			teleportOnSeat: new C2SRemoteEvent("mdr_seat"),
+			/** Streams the map around a spawn away from the plot for a while; answers with the parts there, to wait for */
+			loadSpawn: new C2S2CRemoteFunction<SpawnPosition, Response<{ readonly parts: number }>>("mdr_load"),
 		},
 	},
-	integrityViolation: new C2SRemoteEvent<string>("integrity_violation"),
 } as const;
+
+/** @client */
+export const sendAdminCommand = <K extends AdminCommand>(command: K, args: AdminCommandArg<K>) =>
+	CustomRemotes.admin.command.send({ command, args }) as AdminCommandResult<K>;
 
 const _playerLoadedOnce = new ArgsSignal<[player: Player]>();
 /** @server `playerLoaded` without repeats: every consumer resends or rebuilds that player's whole state */
@@ -309,7 +559,7 @@ if (RunService.IsServer()) {
 
 	CustomRemotes.playerLoaded.invoked.Connect((player) => {
 		if (loaded.has(player)) {
-			player.Kick("Network error at player_loaded");
+			MalformedRemote.kick(player, "player_loaded", "sent twice");
 			return;
 		}
 		loaded.add(player);

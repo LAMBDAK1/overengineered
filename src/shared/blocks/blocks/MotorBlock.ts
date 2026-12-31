@@ -65,8 +65,7 @@ const definition = {
 		},
 		max_torque: {
 			displayName: "Max Torque",
-			tooltip:
-				"The maximum torque that Motor can apply when trying to reach its desired Angular Speed. Does not affect the operation of infinite torque version.",
+			tooltip: "Most torque used to reach Angular Speed. No effect on infinite torque.",
 			unit: "RMU stud²/s²",
 			types: {
 				number: {
@@ -121,6 +120,12 @@ const stopCFrameUpdates = (weld: Weld) => {
 	cframe_update_signals.delete(weld);
 };
 const cframe_update = ({ block, rotationSpeed, currentCFrame }: CFrameUpdateData) => {
+	// breaking the block destroys its joints and later its parts, while updates are still on the way
+	const base = block.FindFirstChild("Base");
+	if (!base?.FindFirstChild("Weld") || !base.FindFirstChild("HingeConstraint") || !block.FindFirstChild("Attach")) {
+		return;
+	}
+
 	if (!block.Base.Weld.Enabled) {
 		block.Base.Weld.Enabled = true;
 
@@ -246,12 +251,46 @@ export class Logic extends InstanceBlockLogic<typeof definition, MotorBlock> {
 	}
 }
 
+const speedClamp = definition.input.rotationSpeed.types.number.clamp;
+const page = BlockCreation.page((article) => {
+	article.addPage("Spinning");
+	{
+		article.addHeader("Speed and torque");
+		article.addBody(
+			`<b>Angular Speed</b> is how fast the motor turns, in radians per second, from ${speedClamp.min} to ${speedClamp.max}. A negative value turns it the other way.`,
+		);
+		article.addBody(
+			"<b>Max Torque</b> is the most torque the motor uses to reach that speed. Scaling the motor up raises it.",
+		);
+		article.addBody("<b>Clutch release</b> stops the motor driving, so it spins freely.");
+		article.addBody("<b>Encoder</b> gives the motor's current angle in radians.");
+	}
+	article.addPage("Infinite torque");
+	{
+		article.addHeader("Turning at an exact speed");
+		article.addBody(
+			"With <b>Infinite torque</b> on, the motor turns at exactly Angular Speed, no matter what is attached. Max Torque then does nothing.",
+		);
+		article.addBody("Turning on Clutch release while Infinite torque is on burns the motor.");
+	}
+	article.addPage("Breaking");
+	{
+		article.addHeader("Breaking distance");
+		article.addBody(
+			"Without Infinite torque, the motor breaks if its two halves are forced more than 3 studs apart. Scaling its height scales that distance.",
+		);
+	}
+});
+
 export const MotorBlock = {
 	...BlockCreation.defaults,
 	id: "motorblock",
+	lagWeight: 1,
 	limitFamily: "hinge",
+	heat: { kind: "rotor", part: "Attach", generation: 0.03, max: 0.3 },
 	displayName: "Motor",
 	description: "Rotates attached blocks. For unpowered rotation, use the Hinge block.",
+	page,
 
 	logic: { definition, ctor: Logic, events },
 } as const satisfies BlockBuilder;

@@ -52,6 +52,45 @@ const closestPointOnBox = (p: BasePart, ref: Vector3) => {
 
 @injectable
 export class ImpactController extends Component {
+	/**
+	 * How hard `part` and `hit` are meeting, in studs/s: their closing speed at the contact point plus a fraction of
+	 * any sliding. `velocityAt` gives a body's velocity at a world point, so the caller picks which snapshot to use.
+	 * A part that `rolls` counts neither its own spin nor the sliding.
+	 */
+	static contactSpeed(
+		part: BasePart,
+		hit: BasePart | Terrain,
+		velocityAt: (body: BasePart, at: Vector3) => Vector3,
+		rolls = false,
+	): number {
+		// How fast the two surfaces are actually converging, measured AT the contact. `v + ω × r` needs r as
+		// a VECTOR to the contact point, never a radius: a wheel rolling without slipping has a stationary
+		// contact patch, so this reads zero, and only skidding or slamming produces a number. Summing angular
+		// onto linear as a scalar once scored phantom studs/s on rolling wheels and ignited their owners.
+		//
+		// fixme: contact is the oriented-bounding-box clamp (closestPointOnBox), not the exact surface, to
+		// drop the per-contact GetClosestPointOnSurface spatial query. Revert to the commented line if impact
+		// feel regresses.
+		const toward = referencePointFor(part, hit);
+		const contact = closestPointOnBox(part, toward);
+		// const contact = part.GetClosestPointOnSurface(referencePointFor(part, hit));
+		const relative = velocityAt(part, rolls ? part.AssemblyCenterOfMass : contact).sub(velocityAt(hit, contact));
+
+		// `toward` sits inside the other body and `contact` on this part's surface, so the gap between
+		// them is the outward normal. Splitting against it separates hitting a surface from sliding
+		// along one; the whole magnitude scored both the same. A degenerate normal means the aim point
+		// landed inside the part, and there is nothing to split against.
+		const outward = toward.sub(contact);
+		if (outward.Magnitude <= NORMAL_EPSILON) return relative.Magnitude;
+
+		const normal = outward.Unit;
+		const closing = relative.Dot(normal);
+		if (rolls) return math.abs(closing);
+
+		const sliding = relative.sub(normal.mul(closing)).Magnitude;
+		return math.abs(closing) + sliding * SCRAPE_SCALE;
+	}
+
 	static isImpactAllowed(part: BasePart) {
 		if (!part.CanTouch || !part.CanCollide || part.IsA("VehicleSeat") || part.Size.findMax() < 0.5) {
 			return false;
@@ -63,6 +102,7 @@ export class ImpactController extends Component {
 	private readonly touchedThisFrame = new Map<BasePart, Set<BasePart | Terrain>>();
 	private readonly spareHitSets: Set<BasePart | Terrain>[] = [];
 	private readonly tracked = new Set<BasePart>();
+	private readonly rolling = new Set<BasePart>();
 	private readonly roots: BasePart[] = [];
 	private readonly rootSeen = new Set<BasePart>();
 	private readonly snapshots = new Map<BasePart, { linear: Vector3; angular: Vector3; frame: number }>();
@@ -72,6 +112,7 @@ export class ImpactController extends Component {
 	constructor(
 		blocks: readonly { readonly instance: BlockModel }[],
 		@inject private readonly blockDamageController: BlockDamageController,
+		@inject private readonly blockList: BlockList,
 	) {
 		super();
 
@@ -95,6 +136,7 @@ export class ImpactController extends Component {
 			for (const part of this.tracked) {
 				if (part.Parent === undefined) {
 					this.tracked.delete(part);
+					this.rolling.delete(part);
 					continue;
 				}
 
@@ -127,6 +169,7 @@ export class ImpactController extends Component {
 		}
 	}
 
+	private readonly velocityBeforeAt = (p: BasePart, at: Vector3) => this.velocityBefore(p, at);
 	private velocityBefore(p: BasePart, at: Vector3): Vector3 {
 		const root = p.AssemblyRootPart;
 		const snapshot = root === undefined ? undefined : this.snapshots.get(root);
@@ -159,6 +202,7 @@ export class ImpactController extends Component {
 		if (!block) return;
 
 		this.tracked.add(part);
+		if (this.blockList.blocks[BlockManager.manager.id.get(block)]?.physics?.rolls) this.rolling.add(part);
 
 		// Touched multifires per frame; only record the contact here and defer the heavy math to processContacts.
 		this.event.subscribe(part.Touched, (hit: BasePart | Terrain) => {
@@ -187,31 +231,12 @@ export class ImpactController extends Component {
 			if (!block) continue;
 
 			for (const hit of hits) {
-				// How fast the two surfaces are actually converging, measured AT the contact. `v + ω × r` needs r as
-				// a VECTOR to the contact point, never a radius: a wheel rolling without slipping has a stationary
-				// contact patch, so this reads zero, and only skidding or slamming produces a number. Summing angular
-				// onto linear as a scalar once scored phantom studs/s on rolling wheels and ignited their owners.
-				//
-				// fixme: contact is the oriented-bounding-box clamp (closestPointOnBox), not the exact surface, to
-				// drop the per-contact GetClosestPointOnSurface spatial query. Revert to the commented line if impact
-				// feel regresses.
-				const toward = referencePointFor(part, hit);
-				const contact = closestPointOnBox(part, toward);
-				// const contact = part.GetClosestPointOnSurface(referencePointFor(part, hit));
-				const relative = this.velocityBefore(part, contact).sub(this.velocityBefore(hit, contact));
-
-				// `toward` sits inside the other body and `contact` on this part's surface, so the gap between
-				// them is the outward normal. Splitting against it separates hitting a surface from sliding
-				// along one; the whole magnitude scored both the same. A degenerate normal means the aim point
-				// landed inside the part, and there is nothing to split against.
-				const outward = toward.sub(contact);
-				let speedDiff = relative.Magnitude;
-				if (outward.Magnitude > NORMAL_EPSILON) {
-					const normal = outward.Unit;
-					const closing = relative.Dot(normal);
-					const sliding = relative.sub(normal.mul(closing)).Magnitude;
-					speedDiff = math.abs(closing) + sliding * SCRAPE_SCALE;
-				}
+				const speedDiff = ImpactController.contactSpeed(
+					part,
+					hit,
+					this.velocityBeforeAt,
+					this.rolling.has(part),
+				);
 
 				this.blockDamageController.applyDamage(block, {
 					impactDamage: speedDiff,

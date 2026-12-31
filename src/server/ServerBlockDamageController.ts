@@ -1,23 +1,28 @@
 import { Players, RunService, Workspace } from "@rbxts/services";
-import { Materials } from "engine/shared/data/Materials";
+import { GameMaterials, Materials } from "engine/shared/data/Materials";
 import { HostedService } from "engine/shared/di/HostedService";
 import { ArgsSignal } from "engine/shared/event/Signal";
 import { t } from "engine/shared/t";
+import { isInBlastCone } from "shared/BlastImpulse";
 import { BlockManager } from "shared/building/BlockManager";
 import { ImpactDestructionBounds, PlayerConfigDefinition } from "shared/config/PlayerConfig";
 import { GameDefinitions } from "shared/data/GameDefinitions";
 import { Physics } from "shared/Physics";
 import { RemoteEvents } from "shared/RemoteEvents";
 import { CustomRemotes } from "shared/Remotes";
+import { MalformedRemote } from "shared/remotes/MalformedRemote";
 import { TerrainDataInfo } from "shared/TerrainDataInfo";
 import { PartUtils } from "shared/utils/PartUtils";
 import { TagUtils } from "shared/utils/TagUtils";
 import type { BlockDamage } from "engine/shared/BlockDamageController";
+import type { GameMaterialId } from "engine/shared/data/Materials";
 import type { PlayerDatabase } from "server/database/PlayerDatabase";
 import type { PlayModeController } from "server/modes/PlayModeController";
+import type { BlastCone } from "shared/BlastImpulse";
 import type { SharedPlots } from "shared/building/SharedPlots";
 import type { HeatGlowEffect } from "shared/effects/HeatGlowEffect";
 import type { SparksEffect } from "shared/effects/SparksEffect";
+import type { SweatEffect } from "shared/effects/SweatEffect";
 
 type health = number;
 
@@ -29,6 +34,8 @@ type BlockStats = {
 	readonly materialProperties: PhysicalProperties;
 	maxHealth?: health;
 	minDamageModifier?: number;
+	forcedMinDamage?: number;
+	nextSparks?: number;
 	impactFire?: boolean;
 	impactHeatStrength?: number;
 	hasHeatGlow?: boolean;
@@ -40,7 +47,16 @@ const profiling = RunService.IsStudio();
 
 const cfgImpact = PlayerConfigDefinition.environment.config.physics.impactDestruction;
 const DEFAULT_BLOCK_STRENGTH = cfgImpact.blockHealthModifier;
+const BLAST_ENERGY_PER_PRESSURE = 4;
 const DEFAULT_MIN_DAMAGE_PERCENT = cfgImpact.blockMinimalDamageThreshold;
+
+/** Every spark goes to all players, and a rolling or grinding block touches something nearly every frame */
+const Sparks = {
+	/** Share of the damage threshold an impact must reach to be seen */
+	minShare: 0.1,
+	/** Seconds between two of one block */
+	interval: 0.2,
+} as const;
 
 const damageBatchType = t.array(
 	t.strictInterface({
@@ -48,6 +64,7 @@ const damageBatchType = t.array(
 		damage: t.strictInterface({
 			heatDamage: t.number,
 			impactDamage: t.number,
+			projectileDamage: t.number,
 			explosiveDamage: t.number,
 			impulseHeat: t.boolean,
 		}),
@@ -97,8 +114,8 @@ const Heat = {
 
 const Ignition = {
 	impulseFrames: 300, // heat landing at once: blasts, collisions, projectile hits
-	breakFrames: 60, // necessary for impact breaks
-	breakHeat: 3, // heat applied at epicenter, drops off with radius
+	breakFrames: 15, // necessary for impact breaks
+	breakHeat: 1, // heat applied at epicenter, drops off with radius
 	breakRadius: 4, // specifically for impact breaks
 } as const;
 
@@ -111,10 +128,12 @@ radiationOverlapParams.CollisionGroup = "Blocks";
 export interface Damageable {
 	primaryPart(): BasePart | undefined;
 	size(): Vector3;
-	material(): Enum.Material;
+	material(): GameMaterialId;
 	ownerId(): number | undefined;
 	id(): string | undefined;
 	readonly isVital: boolean; // head/torso
+	/** A player's limb, which sweats where a block would spark */
+	readonly isLimb: boolean;
 	ignitableParts(): BasePart[];
 	break(queue: BasePart[]): void;
 	broadcastBroken(): void;
@@ -123,6 +142,7 @@ export interface Damageable {
 /** Damageable backed by a placed block; every method delegates to the same BlockManager call it replaced. */
 class BlockDamageable implements Damageable {
 	readonly isVital = false;
+	readonly isLimb = false;
 	constructor(private readonly block: BlockModel) {}
 
 	primaryPart(): BasePart | undefined {
@@ -131,7 +151,7 @@ class BlockDamageable implements Damageable {
 	size(): Vector3 {
 		return BlockManager.manager.scale.get(this.block) ?? Vector3.one;
 	}
-	material(): Enum.Material {
+	material(): GameMaterialId {
 		return BlockManager.manager.material.get(this.block);
 	}
 	ownerId(): number | undefined {
@@ -172,6 +192,8 @@ export class ServerBlockDamageController extends HostedService {
 		order: [] as Instance[], // iteration order for amount
 		cursor: 0,
 	};
+	/** Heat per second the air gives each block at hypersonic speed */
+	private readonly airHeat = new Map<Instance, number>();
 	private readonly lastGlowIntensity = new Map<Instance, number>(); // prevent visual replication overload
 	private readonly burning = {
 		state: new Map<Instance, { startTime: number; lastTime: number }>(),
@@ -194,12 +216,15 @@ export class ServerBlockDamageController extends HostedService {
 	private readonly clientDamageThisFrame = new Map<Instance, number>();
 	private readonly pvpThisRide = new Map<number, boolean>();
 	private playMode?: PlayModeController;
+	/** Whether a hit the player's client reports could come from a shot of theirs; unset allows every such hit */
+	private reachCheck?: (player: Player, target: Instance) => boolean;
 
 	readonly blockBurnedOut = new ArgsSignal<[Instance]>(); // remove Burn tag if didn't get destroyed
 	private readonly brokenAt = new Map<Instance, number>();
 
 	constructor(
 		@inject private readonly sparksEffect: SparksEffect,
+		@inject private readonly sweatEffect: SweatEffect,
 		@inject private readonly heatGlowEffect: HeatGlowEffect,
 		@inject private readonly blockList: BlockList,
 		@inject private readonly playerDatabase: PlayerDatabase,
@@ -211,7 +236,7 @@ export class ServerBlockDamageController extends HostedService {
 		this.event.subscribe(CustomRemotes.damageSystem.damage.invoked, (player, batch) => {
 			// a mismatch is a forged call: the client always sends this exact shape
 			if (!t.typeCheck(batch, damageBatchType)) {
-				player.Kick("Network error at block_damage");
+				MalformedRemote.kick(player, "block_damage");
 				return;
 			}
 
@@ -220,6 +245,7 @@ export class ServerBlockDamageController extends HostedService {
 				if (!block) continue;
 				if (!isDamageAmount(damage.heatDamage)) continue;
 				if (!isDamageAmount(damage.impactDamage)) continue;
+				if (!isDamageAmount(damage.projectileDamage)) continue;
 				if (!isDamageAmount(damage.explosiveDamage)) continue;
 
 				this.applyClientDamage(block, damage, player);
@@ -234,7 +260,11 @@ export class ServerBlockDamageController extends HostedService {
 		let damageable = this.damageables.get(block);
 		if (!damageable) {
 			damageable = new BlockDamageable(block as BlockModel);
+			// destroyed already: nothing would ever drop the entry
+			if (!block.Parent) return damageable;
+
 			this.damageables.set(block, damageable);
+			block.Destroying.Once(() => this.forget(block));
 		}
 
 		return damageable;
@@ -293,11 +323,11 @@ export class ServerBlockDamageController extends HostedService {
 	registerDamageable(instance: Instance, damageable: Damageable, health: number) {
 		this.damageables.set(instance, damageable);
 		this.health.set(instance, health);
-		const material = damageable.material();
-		const thermal = Materials.Properties[material.Name]?.thermalProperties;
+		const material = GameMaterials.get(damageable.material());
+		const thermal = material.thermal;
 		this.stats.set(instance, {
 			maxHealth: health,
-			materialProperties: new PhysicalProperties(material),
+			materialProperties: GameMaterials.physicalProperties(material),
 			minDamageModifier: DEFAULT_MIN_DAMAGE_PERCENT / 100,
 			impactHeatStrength: 1,
 			hasHeatGlow: false,
@@ -317,7 +347,7 @@ export class ServerBlockDamageController extends HostedService {
 	}
 
 	getIgnitionChanceOf = (block: Instance): number => {
-		const matData = Materials.Properties[this.getDamageableOf(block).material().Name]?.thermalProperties;
+		const matData = GameMaterials.get(this.getDamageableOf(block).material()).thermal;
 		const baseChance = matData?.ignitionChance ?? defaultThermal.ignitionChance!;
 		return baseChance * (1 - (matData?.thermalResilience ?? 0));
 	};
@@ -347,6 +377,30 @@ export class ServerBlockDamageController extends HostedService {
 		}
 
 		this.heat.amount.set(block, (current ?? 0) + amount);
+	}
+
+	/** Heats a block without damaging it, by `perSquareStud` of its surface a second until set to 0 */
+	setAirHeat(block: BlockModel, perSquareStud: number) {
+		if (perSquareStud <= 0 || this.burning.state.has(block) || !block.IsDescendantOf(Workspace)) {
+			this.airHeat.delete(block);
+			return;
+		}
+		if (!this.stats.has(block) && this.initHealth(block) === undefined) return;
+
+		this.airHeat.set(block, perSquareStud * this.getSurfaceArea(block));
+		if (!this.heat.amount.has(block)) this.addHeat(block, 1e-6);
+	}
+
+	/** Makes a block that is not heated itself glow, from 0 to 1, whatever its material */
+	setGlow(block: BlockModel, intensity: number) {
+		const last = this.lastGlowIntensity.get(block) ?? 0;
+		if (intensity === last || (intensity > 0 && math.abs(intensity - last) < Radiation.glowThreshold)) return;
+
+		const pp = block.PrimaryPart;
+		if (!pp) return;
+		if (intensity > 0) this.lastGlowIntensity.set(block, intensity);
+		else this.lastGlowIntensity.delete(block);
+		this.heatGlowEffect.send(pp, { block, intensity, fadeTime: 1, anyMaterial: true });
 	}
 
 	/** Drop a block from the cooling rotation. */
@@ -402,17 +456,21 @@ export class ServerBlockDamageController extends HostedService {
 		const frames = (now - (this.heat.visited.get(block) ?? now)) * GameDefinitions.REFERENCE_FPS;
 		this.heat.visited.set(block, now);
 
-		const matData = Materials.Properties[this.getDamageableOf(block).material().Name]?.thermalProperties;
+		const matData = GameMaterials.get(this.getDamageableOf(block).material()).thermal;
 		const conductivity = matData?.conductivity ?? defaultThermal.conductivity!;
 		const mass = this.getThermalMass(block, properties);
 		const coolCoeff = this.getCoolingRate(block, conductivity, mass);
 		// Newton's Law: rate ∝ current heat — hotter blocks cool faster toward ambient (20°C). Compounded so
 		// batching cannot change the total; clamped because a tiny block's coefficient can exceed 1.
-		const newHeat = heat * math.max(1 - coolCoeff, 0) ** frames;
+		const kept = math.max(1 - coolCoeff, 0) ** frames;
+		const airHeat = this.airHeat.get(block);
+		// what the air gives evens out with the cooling at this much
+		const settled = airHeat === undefined ? 0 : airHeat / GameDefinitions.REFERENCE_FPS / coolCoeff;
+		const newHeat = settled + (heat - settled) * kept;
 
 		// Relative to mass, so a block retires once its glow is imperceptible rather than at an absolute
 		// heat that means a different brightness for every material and size.
-		if (newHeat <= mass * Radiation.floor) {
+		if (airHeat === undefined && newHeat <= mass * Radiation.floor) {
 			this.fadeGlow(block, coolCoeff > 0 ? 1 / (coolCoeff * GameDefinitions.REFERENCE_FPS) : 0);
 			return true;
 		}
@@ -438,6 +496,8 @@ export class ServerBlockDamageController extends HostedService {
 	/** A block caught fire — start draining its HP. Called by SpreadingFireController. */
 	markBurning(block: Instance) {
 		if (this.burning.state.has(block)) return;
+		// a part broken off its block has no health to burn down, the same refusal applyDamage makes
+		if (!this.damageables.has(block) && !BlockManager.isBlockModel(block)) return;
 		const now = time();
 		this.burning.state.set(block, { startTime: now, lastTime: now });
 		this.burning.order.push(block);
@@ -509,7 +569,7 @@ export class ServerBlockDamageController extends HostedService {
 		this.conductHeat(block, elapsed);
 		if (profiling) debug.profileend();
 
-		const hp = this.health.get(block);
+		const hp = this.health.get(block) ?? this.initHealth(block);
 		if (hp === undefined || hp <= 0) return true;
 
 		const newHp = hp - Fire.dps * elapsed;
@@ -675,6 +735,10 @@ export class ServerBlockDamageController extends HostedService {
 		const settings = this.playerDatabase.get(userId).settings; // before isDataLoaded: get() marks an unloaded row
 		this.pvpThisRide.set(userId, this.playerDatabase.isDataLoaded(userId) && (settings?.replication?.pvp ?? true));
 	}
+	setReachCheck(check: (player: Player, target: Instance) => boolean) {
+		this.reachCheck = check;
+	}
+
 	releasePvp(userId: number) {
 		this.pvpThisRide.delete(userId);
 	}
@@ -695,7 +759,7 @@ export class ServerBlockDamageController extends HostedService {
 		return this.isPvpEnabled(attackerId) && this.isPvpEnabled(ownerId);
 	}
 
-	/** Owner must be riding; another player's block additionally needs {@link mayHarm}. Unowned = bypass. */
+	/** Owner must be in ride mode; another player's block additionally needs {@link mayHarm}. Unowned = bypass. */
 	private canDamage(block: Instance, attackerId: number | undefined): boolean {
 		const ownerId = this.getOwnerIdOf(block);
 		if (ownerId === undefined) return true;
@@ -726,17 +790,17 @@ export class ServerBlockDamageController extends HostedService {
 				DEFAULT_MIN_DAMAGE_PERCENT,
 			) / 100;
 
-		const material = this.getDamageableOf(block).material();
-		const properties = new PhysicalProperties(material);
+		const material = GameMaterials.get(this.getDamageableOf(block).material());
+		const properties = GameMaterials.physicalProperties(material);
 		const stats: BlockStats = { materialProperties: properties };
 		this.stats.set(block, stats);
-		block.DescendantRemoving.Once(() => this.forget(block));
 
 		// Smallest axis (floored at 0.7) so giant sheets aren't absurdly tough nor tiny parts fragile.
 		const sizeModifier = math.max(pp.Size.findMin(), 0.7);
 
 		let blockHealth =
 			blockStrength *
+			material.strength *
 			properties.Density *
 			(1 - properties.Elasticity) *
 			properties.ElasticityWeight *
@@ -746,24 +810,21 @@ export class ServerBlockDamageController extends HostedService {
 
 		const blockID = this.getDamageableOf(block).id();
 		const physicsConfig = blockID !== undefined ? this.blockList.blocks[blockID]?.physics : undefined;
-		const impactStrengthModifier = physicsConfig?.impactDamageStrength ?? 1;
-		const forcedThresholdModifier = math.max(physicsConfig?.impactDamageStrength ?? 0, minDamageModifier);
-
-		const randomHealthPercentMultiplier = 0.15;
-		blockHealth *=
-			1 +
-			(math.random(0, 100) / 100) *
-				randomHealthPercentMultiplier *
-				impactStrengthModifier *
-				forcedThresholdModifier;
+		if (physicsConfig?.impactDamageStrength !== undefined) {
+			blockHealth *= physicsConfig.impactDamageStrength;
+		} else {
+			const randomHealthPercentMultiplier = 0.15;
+			blockHealth *= 1 + (math.random(0, 100) / 100) * randomHealthPercentMultiplier * minDamageModifier;
+		}
 
 		this.health.set(block, blockHealth);
 		stats.maxHealth = blockHealth;
 		stats.minDamageModifier = minDamageModifier;
+		stats.forcedMinDamage = blockHealth * (physicsConfig?.forcedDamageThreshold ?? 0);
 		const impactFire = this.getOwnerSettings(block)?.environment?.physics?.impactFire !== false;
 		stats.impactFire = impactFire;
 		stats.impactHeatStrength = impactFire ? (physicsConfig?.impactHeatStrength ?? 1) : 0;
-		const thermal = Materials.Properties[material.Name]?.thermalProperties;
+		const thermal = material.thermal;
 		stats.hasHeatGlow = thermal?.heatGlow ?? defaultThermal.heatGlow!;
 		stats.thermalResilience = math.clamp(thermal?.thermalResilience ?? defaultThermal.thermalResilience!, 0, 1);
 		return blockHealth;
@@ -774,6 +835,7 @@ export class ServerBlockDamageController extends HostedService {
 		this.stats.delete(block);
 		this.clearHeat(block);
 		this.lastGlowIntensity.delete(block);
+		this.airHeat.delete(block);
 		this.damageables.delete(block);
 		this.brokenAt.delete(block);
 		this.unmarkBurning(block);
@@ -805,8 +867,23 @@ export class ServerBlockDamageController extends HostedService {
 		RemoteEvents.Burn.send(this.getDamageableOf(block).ignitableParts());
 	}
 
+	/** Breaks a block of a player in ride mode whatever health it has left, without heating what is round it */
+	breakBlock(block: BlockModel) {
+		if (!block.IsDescendantOf(Workspace) || !this.canDamage(block, undefined)) return;
+
+		const health = this.health.get(block) ?? this.initHealth(block);
+		if (health === undefined || health <= 0) return;
+
+		this.health.set(block, 0);
+		this.getDamageableOf(block).broadcastBroken();
+		const prevSuppress = this.suppressBreakHeat;
+		this.suppressBreakHeat = true;
+		this.forceBreakBlock(block);
+		this.suppressBreakHeat = prevSuppress;
+	}
+
 	private forceBreakBlock(block: Instance) {
-		this.brokenAt.set(block, os.clock());
+		if ((this.health.get(block) ?? 0) <= 0) this.brokenAt.set(block, os.clock());
 
 		if (!this.suppressBreakHeat) {
 			const pp = this.getDamageableOf(block).primaryPart();
@@ -840,12 +917,13 @@ export class ServerBlockDamageController extends HostedService {
 
 		this.playMode ??= this.di.resolve<PlayModeController>();
 		if (this.playMode.getPlayerMode(player) !== "ride") return;
+		if (this.reachCheck && !this.reachCheck(player, block)) return;
 
 		const maxHealth = this.stats.get(block)?.maxHealth ?? this.initHealth(block);
 		if (maxHealth === undefined) return;
 
 		const spent = this.clientDamageThisFrame.get(block) ?? 0;
-		const total = damage.heatDamage + damage.impactDamage + damage.explosiveDamage;
+		const total = damage.heatDamage + damage.impactDamage + damage.projectileDamage + damage.explosiveDamage;
 		const allowed = math.min(total, maxHealth - spent);
 		if (allowed <= 0) return;
 		this.clientDamageThisFrame.set(block, spent + allowed);
@@ -861,6 +939,7 @@ export class ServerBlockDamageController extends HostedService {
 			{
 				heatDamage: damage.heatDamage * scale,
 				impactDamage: damage.impactDamage * scale,
+				projectileDamage: damage.projectileDamage * scale,
 				explosiveDamage: damage.explosiveDamage * scale,
 				impulseHeat: damage.impulseHeat,
 			},
@@ -876,7 +955,7 @@ export class ServerBlockDamageController extends HostedService {
 		if (!this.damageables.has(block) && !BlockManager.isBlockModel(block)) return;
 		if (!this.canDamage(block, attackerId)) return;
 
-		const { explosiveDamage = 0 } = damage;
+		const { explosiveDamage = 0, projectileDamage = 0 } = damage;
 		let { heatDamage = 0, impactDamage = 0 } = damage;
 
 		// Lazy init on first damage using the owner's settings.
@@ -887,15 +966,21 @@ export class ServerBlockDamageController extends HostedService {
 		let stats = this.stats.get(block);
 		heatDamage *= 1 - (stats?.thermalResilience ?? 0);
 
-		const pp = this.getDamageableOf(block).primaryPart();
+		const damageable = this.getDamageableOf(block);
+		const pp = damageable.primaryPart();
 		if (!pp) return;
 
-		// Sparks only
-		const minMod = currentHealth * (stats?.minDamageModifier ?? 0.05);
-		if (impactDamage < minMod && impactDamage > minMod * 0.5) {
-			this.sparksEffect.send(pp, { part: pp });
+		// an impact under the threshold only throws sparks
+		const threshold = math.max(currentHealth * (stats?.minDamageModifier ?? 0.05), stats?.forcedMinDamage ?? 0);
+		if (impactDamage < threshold) {
+			const now = time();
+			if (stats && impactDamage >= threshold * Sparks.minShare && now >= (stats.nextSparks ?? 0)) {
+				stats.nextSparks = now + Sparks.interval;
+				(damageable.isLimb ? this.sweatEffect : this.sparksEffect).send(pp, { part: pp });
+			}
 			impactDamage = 0;
 		}
+		impactDamage += projectileDamage;
 
 		stats = this.stats.get(block); // re-read: the sparks send above runs other code
 		const properties = stats?.materialProperties;
@@ -951,6 +1036,13 @@ export class ServerBlockDamageController extends HostedService {
 		claimed?: readonly { readonly block: Instance; readonly distance: number }[],
 		// Epicenter failed plausibility: the sender stays authoritative over its own things and loses the rest.
 		selfOnly = false,
+		// Nearer targets soak up the blast before farther ones: one energy budget, spent nearest first by what each
+		// target's HP actually loses, and everything past a target gets only what is left. By distance alone, so a
+		// target shields everything farther out on any side, not only what is behind it. The budget is pressure
+		// times this; undefined leaves every target its full share.
+		shieldBudgetScale?: number,
+		// a shaped charge: only what lies inside it is hit. A claimed block was already filtered by the sender
+		cone?: BlastCone,
 	) {
 		if (radius <= 0) return;
 
@@ -969,35 +1061,34 @@ export class ServerBlockDamageController extends HostedService {
 				const pos = this.getDamageableOf(block).primaryPart()?.Position;
 				if (!pos) continue;
 
-				const distance = epicenter.sub(pos).Magnitude;
+				const offset = pos.sub(epicenter);
+				const distance = offset.Magnitude;
 				if (distance > radius) continue;
+				if (!isInBlastCone(cone, offset)) continue;
 				targets.push({ block, distance });
 			}
 		} else {
 			// The claim owns the block list — it is measured against live positions the server lacks — but it
 			// is blocks-only by construction, so characters would be immune to claimed blasts. Registered limbs
 			// are swept here instead: the server's view of a character is as good as anyone's.
-			let wouldFind = 0;
 			const counted = new Set<Instance>();
 			for (const part of Workspace.GetPartBoundsInRadius(epicenter, radius)) {
 				const target = this.getTargetForPart(part);
 				if (!target || counted.has(target)) continue;
 				counted.add(target);
 
-				if (BlockManager.isBlockModel(target)) {
-					wouldFind++;
-					continue;
-				}
+				if (BlockManager.isBlockModel(target)) continue;
 
 				const pos = this.getDamageableOf(target).primaryPart()?.Position;
 				if (!pos) continue;
-				const distance = epicenter.sub(pos).Magnitude;
+				const offset = pos.sub(epicenter);
+				const distance = offset.Magnitude;
 				if (distance > radius) continue;
+				if (!isInBlastCone(cone, offset)) continue;
 
 				checked.add(target);
 				targets.push({ block: target, distance });
 			}
-			print(`[blast] server query would have found ${wouldFind}, using the sender's ${claimed.size()}`);
 		}
 
 		for (const { block, distance } of claimed ?? []) {
@@ -1017,27 +1108,31 @@ export class ServerBlockDamageController extends HostedService {
 		const prevSuppress = this.suppressBreakHeat;
 		if (flammableHeat <= 0) this.suppressBreakHeat = true;
 
+		const shielded = shieldBudgetScale !== undefined;
+		const budget = pressure * BLAST_ENERGY_PER_PRESSURE * (shieldBudgetScale ?? 1);
+		let energy = budget;
+		if (shielded) targets.sort((a, b) => a.distance < b.distance);
+
 		for (const { block, distance } of targets) {
 			if (selfOnly && this.getDamageableOf(block).ownerId() !== attackerId) continue;
+			if (shielded && energy <= 0) break;
 
 			const falloff = 1 - distance / radius;
-			// TEMPORARY: skipped for the pressureless heat scatter forceBreakBlock runs, which would otherwise
-			// fill the log with dmg=0 lines that have nothing to do with the blast.
-			if (pressure > 0) {
-				print(
-					`[blast]   hit ${block.Name} id=${BlockManager.manager.id.get(block as BlockModel)}` +
-						` dist=${string.format("%.2f", distance)} hp=${string.format("%.0f", this.health.get(block) ?? -1)}` +
-						` dmg=${string.format("%.0f", pressure * falloff * falloff)}`,
-				);
-			}
+			// the share of the blast that reaches this target past what nearer targets absorbed
+			const reaching = shielded && budget > 0 ? energy / budget : 1;
+			const explosiveDamage = pressure * falloff * falloff * reaching;
+			const hpBefore = shielded ? (this.health.get(block) ?? this.initHealth(block) ?? 0) : 0;
 			this.applyDamage(
 				block,
 				{
-					explosiveDamage: pressure * falloff * falloff,
-					heatDamage: flammableHeat * falloff,
+					explosiveDamage,
+					heatDamage: flammableHeat * falloff * reaching,
 				},
 				attackerId,
 			);
+
+			// measured rather than estimated: applyDamage scales and refuses damage, and a broken block gave all it had
+			if (shielded) energy -= math.max(0, hpBefore - math.max(0, this.health.get(block) ?? 0));
 
 			if (flammableHeat > 0) this.igniteIfOverThreshold(block, exposureFrames);
 		}

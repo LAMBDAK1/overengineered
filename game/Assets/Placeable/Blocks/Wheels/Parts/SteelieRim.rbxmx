@@ -11,7 +11,7 @@
       <token name="LevelOfDetail">0</token>
       <CoordinateFrame name="ModelMeshCFrame">
         <X>-5</X>
-        <Y>0</Y>
+        <Y>48</Y>
         <Z>5</Z>
         <R00>1</R00>
         <R01>0</R01>
@@ -37,6 +37,7 @@
       <BinaryString name="SerializedOverrides">
       </BinaryString>
       <SharedString name="SlimHash">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
+      <SharedString name="SlimNormalizationData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
       <int64 name="SourceAssetId">-1</int64>
       <BinaryString name="Tags"></BinaryString>
       <OptionalCoordinateFrame name="WorldPivotData">
@@ -59,8 +60,8 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>111.5</X>
-          <Y>-16379.781</Y>
-          <Z>9.549996</Z>
+          <Y>-16331.781</Y>
+          <Z>9.549998</Z>
           <R00>0</R00>
           <R01>0</R01>
           <R02>1</R02>
@@ -71,7 +72,7 @@
           <R21>-1</R21>
           <R22>0</R22>
         </CoordinateFrame>
-        <bool name="CanCollide">true</bool>
+        <bool name="CanCollide">false</bool>
         <bool name="CanQuery">true</bool>
         <bool name="CanTouch">true</bool>
         <SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
@@ -201,7 +202,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>111.5</X>
-          <Y>-16379.781</Y>
+          <Y>-16331.781</Y>
           <Z>9.55</Z>
           <R00>1</R00>
           <R01>0</R01>
@@ -331,7 +332,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>111.5</X>
-          <Y>-16379.781</Y>
+          <Y>-16331.781</Y>
           <Z>9.55</Z>
           <R00>0.00000014808033</R00>
           <R01>-0.00000031391647</R01>
@@ -487,7 +488,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>111.5</X>
-            <Y>-16379.281</Y>
+            <Y>-16331.281</Y>
             <Z>9.55</Z>
             <R00>0</R00>
             <R01>0</R01>
@@ -588,8 +589,8 @@
           <token name="BottomSurface">0</token>
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
-            <X>111.49999</X>
-            <Y>-16379.781</Y>
+            <X>111.5</X>
+            <Y>-16331.781</Y>
             <Z>9.55</Z>
             <R00>1</R00>
             <R01>0</R01>

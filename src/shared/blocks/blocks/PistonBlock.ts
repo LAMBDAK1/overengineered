@@ -43,7 +43,7 @@ const definition = {
 		},
 		maxforce: {
 			displayName: "Max Force",
-			tooltip: "The piston's maximum force as the piston attempts to reach its desired Speed",
+			tooltip: "The most force the piston uses to reach its Length",
 			types: {
 				number: {
 					config: 5000,
@@ -97,7 +97,8 @@ type UpdateType = t.Infer<typeof updateType>;
 
 const update = ({ block, force, position, speed, responsiveness }: UpdateType) => {
 	if (!block) return;
-	const pc = block.Bottom?.PrismaticConstraint;
+	// breaking the block destroys its joints, constraint included, while updates are still on the way
+	const pc = block.FindFirstChild("Bottom")?.FindFirstChild("PrismaticConstraint") as PrismaticConstraint | undefined;
 	if (!pc) return;
 	pc.Speed = speed;
 	pc.TargetPosition = math.clamp(position, 0, 10);
@@ -141,11 +142,26 @@ export class Logic extends InstanceBlockLogic<typeof definition, Piston> {
 	}
 }
 
+const lengthClamp = definition.input.extend.types.number.clamp;
+const page = BlockCreation.page((article) => {
+	article.addPage("Extending");
+	{
+		article.addHeader("Length");
+		article.addBody(
+			`<b>Length</b> is how far the piston extends, in studs, from ${lengthClamp.min} to ${lengthClamp.max}. It stays the same when the piston is scaled.`,
+		);
+		article.addBody("<b>Max Force</b> is the most force the piston uses to reach that length.");
+		article.addBody("<b>Responsiveness</b> sets how sharply it moves to that length.");
+	}
+});
+
 export const PistonBlock = {
 	...BlockCreation.defaults,
 	id: "piston",
+	lagWeight: 1,
 	displayName: "Piston",
 	description: "No Pi jokes here. It just moves stuff..",
+	page,
 
 	logic: { definition, ctor: Logic, events: Logic.events },
 } as const satisfies BlockBuilder;

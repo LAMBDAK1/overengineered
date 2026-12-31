@@ -10,6 +10,7 @@ import type { BlockLogicFullBothDefinitions, InstanceBlockLogicArgs } from "shar
 import type { BlockBuilder } from "shared/blocks/Block";
 
 const profiling = RunService.IsStudio();
+const maxRadarDistance = 2048;
 
 const definition = {
 	inputOrder: [
@@ -24,7 +25,7 @@ const definition = {
 	input: {
 		maxDistance: {
 			displayName: "Max Distance",
-			tooltip: "Returns coordinates relative to this block instead of relative to global grid",
+			tooltip: `How far up the detection area reaches, up to ${maxRadarDistance} studs`,
 			unit: "Studs",
 			types: {
 				number: {
@@ -32,7 +33,7 @@ const definition = {
 					clamp: {
 						showAsSlider: true,
 						min: 1,
-						max: 2048,
+						max: maxRadarDistance,
 					},
 				},
 			},
@@ -69,6 +70,7 @@ const definition = {
 		},
 		relativePositioning: {
 			displayName: "Object-Relative Output",
+			tooltip: "Coordinates are relative to this block, not to the world",
 			types: {
 				bool: {
 					config: true,
@@ -113,12 +115,13 @@ const definitionRadial = {
 		...definition.input,
 		maxDistance: {
 			...definition.input.maxDistance,
+			tooltip: `Width of the detection sphere, up to ${maxRadarDistance / 2} studs`,
 			types: {
 				number: {
 					...definition.input.maxDistance.types.number,
 					clamp: {
 						...definition.input.maxDistance.types.number.clamp,
-						max: definition.input.maxDistance.types.number.clamp.max * 0.5,
+						max: maxRadarDistance / 2,
 					},
 				},
 			},
@@ -161,9 +164,13 @@ const events = {
 		"b_radar_size_update",
 		updateEventType, //useless comment just to calm down the text formatter
 		({ block, size, offset, position }: UpdateData) => {
-			block.RadarView.Size = size;
-			block.RadarView.Position = position;
-			block.RadarView.PivotOffset = offset;
+			// the engine deletes it for everyone once its middle is below Workspace.FallenPartsDestroyHeight
+			const view = block.FindFirstChild("RadarView") as RadarBlock["RadarView"] | undefined;
+			if (!view) return;
+
+			view.Size = size;
+			view.Position = position;
+			view.PivotOffset = offset;
 		},
 	),
 } as const;
@@ -277,18 +284,15 @@ class Logic extends InstanceBlockLogic<typeof definition, RadarBlock> {
 				missedTicks++;
 				target = lastTarget;
 			}
-			this.output.distance.set("vector3", target ? this.getOffsetTo(target.GetPivot().Position) : Vector3.zero);
+			this.output.distance.set("vector3", target ? this.getOffsetTo(target.Position) : Vector3.zero);
 			setView();
 			if (profiling) debug.profileend();
 		});
 
 		// For rendering (so people don't think it lags)
 		this.onk(["visibility"], ({ visibility }) => {
-			if (visibility) {
-				RunService.BindToRenderStep(renderBindName, Enum.RenderPriority.Camera.Value, setView);
-			} else {
-				RunService.UnbindFromRenderStep(renderBindName);
-			}
+			RunService.UnbindFromRenderStep(renderBindName);
+			if (visibility) RunService.BindToRenderStep(renderBindName, Enum.RenderPriority.Camera.Value, setView);
 		});
 
 		this.onDisable(() => {
@@ -315,7 +319,7 @@ class Logic extends InstanceBlockLogic<typeof definition, RadarBlock> {
 		let closestPart: BasePart | undefined;
 
 		for (const bp of this.allTouchedBlocks) {
-			const distance = this.getOffsetTo(bp.GetPivot().Position).Magnitude;
+			const distance = this.getOffsetTo(bp.Position).Magnitude;
 
 			if (distance < minDist) continue;
 			if (distance > smallestDistance) continue;
@@ -342,11 +346,16 @@ class RadialRadarLogic extends Logic {
 	}
 }
 
+/** Width of a radar section's detection area */
+const sectionWidth = (detectionSize: number, maxDistance: number) => {
+	const halvedMaxDist = maxDistance / 2;
+	return detectionSize * (detectionSize - math.sqrt(halvedMaxDist / (maxDistance + halvedMaxDist))) * 10;
+};
+
 class RadarSectionLogic extends Logic {
 	constructor(block: InstanceBlockLogicArgs) {
 		super(definition, block, (view, detectionSize, maxDistance) => {
-			const halvedMaxDist = maxDistance / 2;
-			const ds = detectionSize * (detectionSize - math.sqrt(halvedMaxDist / (maxDistance + halvedMaxDist))) * 10;
+			const ds = sectionWidth(detectionSize, maxDistance);
 			events.updateSize.send({
 				block: this.instance,
 				size: new Vector3(ds, view.Size.Y, ds),
@@ -357,14 +366,127 @@ class RadarSectionLogic extends Logic {
 	}
 }
 
+/**
+ * A radar ponder: the radar, its detection area at a Max Distance small enough to fit the scene, a block sliding from
+ * `from` to `to` into the area, then the output that reports it
+ */
+const radarPonder = (
+	id: BlockId,
+	title: string,
+	subtitle: string,
+	intro: string,
+	area: string,
+	showArea: (
+		radar: RadarBlock & { readonly MetalBase: BasePart },
+		maxDistance: number,
+		detectionSize: number,
+	) => void,
+	from: Vector3,
+	to: Vector3,
+) =>
+	BlockCreation.ponder((p) =>
+		p
+			.setTitle(title, subtitle)
+			.step(3, (s) => s.placeBlock("radar", id, new CFrame(-3, 0, 0)).highlightBlock("radar", intro))
+			.step(4, (s) => {
+				showArea(s.model("radar"), 10, definition.input.detectionSize.types.number.config);
+				s.text(area);
+			})
+			.step(5, (s) => {
+				// moved by the loop below from its first frame, so it is placed without an animation
+				s.placeBlock("target", "block", new CFrame(from), {}, false).highlightBlock(
+					"target",
+					"The closest object inside it is detected",
+				);
+
+				const target = s.model("target");
+				const start = s.at("target");
+				let time = 0;
+				s.sceneLoop((dt) => {
+					time += dt;
+					target.PivotTo(start.add(to.sub(from).mul(math.min(time / 2.5, 1))));
+				});
+			})
+			.step(5, (s) =>
+				s
+					.createMarker("distance", "radar", "output", "distance")
+					.text("Offset is where that object is, relative to the radar"),
+			),
+	);
+
+const visibleArea = 0.8;
+
+const radarOffsetPage = BlockCreation.page((article) => {
+	article.addPage("Offset");
+	article.addHeader("The closest object");
+	article.addBody(
+		"<b>Offset</b> is the position of the closest object in the area, measured from the radar. It uses the radar's own axes while <b>Object-Relative Output</b> is on, and world axes while it is off. It is on by default.",
+	);
+	article.addBody("Objects closer than <b>Minimal Detection Distance</b> (5 studs by default) are skipped.");
+	article.addBody("With <b>Detect Self</b> off, the radar skips the blocks of your own build. It is on by default.");
+	article.addBody(
+		"<b>Offset</b> is (0, 0, 0) when nothing is found. With <b>Hold Lost Target</b> on, the radar reports a lost object 1 more time first.",
+	);
+
+	article.addPage("Changing target");
+	article.addHeader("When it looks again");
+	article.addBody(
+		"While it has a target, the radar picks the closest object again when something enters the area, when the target leaves it, or every 5 seconds.",
+	);
+	article.addBody(
+		"If an object already inside moves closer than the target, the radar does not switch to it until one of these happens.",
+	);
+});
+
+const radarSectionPage = BlockCreation.page((article) => {
+	article.addPage("Detection area");
+	article.addHeader("A box above the radar");
+	article.addBody(
+		`The radar watches a box that starts at the radar and reaches <b>Max Distance</b> studs straight up from it, as it is placed. <b>Max Distance</b> goes from 1 to ${maxRadarDistance}.`,
+	);
+	article.addBody(
+		"<b>Detection Area Size</b> sets how wide the box is: about 4 studs at 1, up to about 220 studs at 5.",
+	);
+	article.addBody("<b>Detection Area Visibility</b> shows the box, to you only.");
+	radarOffsetPage.write(article);
+});
+
+const radialRadarPage = BlockCreation.page((article) => {
+	article.addPage("Detection area");
+	article.addHeader("A sphere around the radar");
+	article.addBody(
+		`The radar watches a sphere centered on itself. <b>Max Distance</b> is the width of the sphere, so it reaches half that far in every direction. <b>Max Distance</b> goes from 1 to ${maxRadarDistance / 2}.`,
+	);
+	article.addBody("<b>Detection Area Size</b> does nothing on this radar.");
+	article.addBody("<b>Detection Area Visibility</b> shows the sphere, to you only.");
+	radarOffsetPage.write(article);
+});
+
 export const RadarBlocks = [
 	{
 		...BlockCreation.defaults,
 		id: "radarsection",
 		displayName: "Radar Section",
-		description: "Returns the position of the closest object in it's field of view",
+		description: "Returns the position of the closest object in its field of view",
 
 		logic: { definition, ctor: RadarSectionLogic, events },
+		ponder: radarPonder(
+			"radarsection",
+			"Radar Section",
+			"Detecting what is above",
+			"The Radar Section watches the area above it",
+			"Max Distance sets how far up the area reaches, Detection Area Size how wide it is",
+			(radar, maxDistance, detectionSize) => {
+				const view = radar.RadarView;
+				const width = sectionWidth(detectionSize, maxDistance);
+				view.Size = new Vector3(width, maxDistance, width);
+				view.Position = radar.MetalBase.GetPivot().PointToWorldSpace(Vector3.xAxis.mul(maxDistance / 2 + 0.5));
+				view.Transparency = visibleArea;
+			},
+			new Vector3(5, 5, 0),
+			new Vector3(-3, 5, 0),
+		),
+		page: radarSectionPage,
 	},
 	{
 		...BlockCreation.defaults,
@@ -373,5 +495,21 @@ export const RadarBlocks = [
 		description: "Returns the position of the closest object in it's spherical field of view",
 
 		logic: { definition: definitionRadial, ctor: RadialRadarLogic, events },
+		ponder: radarPonder(
+			"radialradar",
+			"Radial Radar",
+			"Detecting all around",
+			"The Radial Radar watches a sphere around itself",
+			"Max Distance sets how wide the sphere is",
+			(radar, maxDistance) => {
+				const view = radar.RadarView;
+				view.Size = new Vector3(maxDistance, maxDistance, maxDistance);
+				view.Position = radar.GetPivot().Position;
+				view.Transparency = visibleArea;
+			},
+			new Vector3(6, 0, 0),
+			new Vector3(0, 0, 0),
+		),
+		page: radialRadarPage,
 	},
 ] as const satisfies BlockBuilder[];

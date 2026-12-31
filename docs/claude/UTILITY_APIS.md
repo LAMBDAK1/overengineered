@@ -73,13 +73,20 @@ Adds `initKeybind` to `Action` and `HoldAction`, binding a `KeybindRegistration`
 
 ### `client/CursorService.ts`
 
-What is under the cursor (the camera ray, the world point, and the plot or world hit), resolved at most once per frame per filter, plus press, hold and release signals built on it.
+What is under the cursor (the camera ray, the world point, and the plot or world hit), resolved at most once per frame per filter, plus press, hold and release signals built on it. Also the block groups that limit the tools: the open group, and the hidden and locked ones. `isOutOfReach` is the one check, and the plot hit passes through every block it rejects.
 
 - `type CursorHit`
 - `type CursorFilter`
 - `const plotRaycastParams: RaycastParams`
+- `const openBlockGroup: ObservableValue<string | undefined>`
+- `const hiddenBlockGroups: ObservableCollectionSet<string>`
+- `const lockedBlockGroups: ObservableCollectionSet<string>`
+- `isGroupHidden(block: BlockModel): boolean`
+- `isInOpenGroup(block: BlockModel): boolean`
+- `isOutOfReach(block: BlockModel): boolean`
 - `isCursorUsable(): boolean`
 - `castCursor(filter?: CursorFilter): CursorHit | undefined`
+- `castScreenCenter(filter?: CursorFilter): CursorHit | undefined`
 - `hitFaceNormal(hit: CursorHit): Vector3`
 - `snapNormalToFace(part: BasePart, normal: Vector3): Vector3`
 - `getCursorRay(): Ray`
@@ -134,11 +141,23 @@ Input subscriptions on `ComponentEvents` that are set up on enable and again whe
 - `ComponentEvents#onPrepareDesktop(callback: (eventHandler: EventHandler, inputHandler: InputHandler) => void): void`
 - `ComponentEvents#onPrepareTouch(callback: (eventHandler: EventHandler, inputHandler: InputHandler) => void): void`
 - `ComponentEvents#onPrepareGamepad(callback: (eventHandler: EventHandler, inputHandler: InputHandler) => void): void`
+- `ComponentEvents#focusOnGamepad(target: GuiObject): void`
+- `ComponentEvents#refocusGamepad(): void`
 - `ComponentEvents#onInputBegin(callback: (input: InputObject) => void): void`
 - `ComponentEvents#onInputEnd(callback: (input: InputObject) => void): void`
 - `ComponentEvents#onKeyDown(key: KeyCode, callback: (input: InputObject) => void): void`
 - `ComponentEvents#onKeyUp(key: KeyCode, callback: (input: InputObject) => void): void`
 - `ComponentEvents#subInput(setup: (inputHandler: InputHandler, eventHandler: EventHandler) => void): void`
+
+### `engine/client/gui/HoldPress.ts`
+
+Press-and-hold on any GUI object: a callback once held long enough, per-frame progress only while pressed, cancelled when the press ends, the pointer leaves or the object scrolls away; `held()` lets the owner skip the click that ends a hold.
+
+- `const holdSeconds: 0.4`
+- `const holdSlop: 8`
+- `class HoldPress extends Component`
+- `new HoldPress(gui: GuiObject, duration: number, onHold: () => void, onProgress?: (fraction: number | undefined) => void)`
+- `HoldPress#held(): boolean`
 
 ### `engine/client/gui/TooltipComponent.propmacro.ts`
 
@@ -440,7 +459,7 @@ The `ObservableValue` class and its read-only interfaces: a value with a `change
 
 Builds one observable from several: a string switch over boolean observables, one bidirectional object from several observables, and an observable on a path inside an observable object.
 
-- `Observables.createObservableSwitch<T extends string>(sources: { readonly [k in T]: ObservableValue<boolean>; }): FakeObservableValue<T>`
+- `Observables.createObservableSwitch<T extends string>(sources: { readonly [k in T]: ObservableValue<boolean>; }): DestoyableOV<T>`
 - `Observables.createObservableSwitchFromObject<TObj extends object, T extends string>(object: ObservableValue<TObj>, sources: { readonly [k in T]: PartialThrough<TObj>; }): FakeObservableValue<T>`
 - `Observables.createObservableFromMultiple<O extends object>(observables: { readonly [k in keyof O]: ObservableValue<O[k]>; }): FakeObservableValue<O>`
 - `Observables.createObservableFromMultiple<T extends defined, K extends string | number | symbol>(observables: MultiValues<ObservableValue<T>, K>): FakeObservableValue<MultiValues<T, K>>`
@@ -454,6 +473,7 @@ Typed remote events and functions named by direction (`C2S`, `S2C`, `C2C`, `A2S`
 
 - `type CreatableRemoteEvents`
 - `type CreatableRemoteFunctions`
+- `const RemoteTraffic.received: ArgsSignal<[player: Player, remote: string, arg: unknown]>`
 - `class BidirectionalRemoteEvent<TArg = undefined>`
 - `readonly BidirectionalRemoteEvent#s2c: S2CRemoteEvent<TArg>`
 - `readonly BidirectionalRemoteEvent#c2s: C2SRemoteEvent<TArg>`
@@ -497,12 +517,55 @@ Typed remote events and functions named by direction (`C2S`, `S2C`, `C2C`, `A2S`
 - `class A2SRemoteEvent<TArg = undefined> extends PERemoteEvent<CustomRemoteEventBase<TArg, TArg>>`
 - `readonly A2SRemoteEvent#senderInvoked: ReadonlyArgsSignal<[arg: TArg]>`
 - `readonly A2SRemoteEvent#invoked: ReadonlyArgsSignal<[player: Player | undefined, arg: TArg]>`
-- `new A2SRemoteEvent<TArg = undefined>(name: string, eventType?: CreatableRemoteEvents)`
+- `new A2SRemoteEvent<TArg = undefined>(name: string, eventType?: CreatableRemoteEvents, schema?: t.Type<TArg> | undefined)`
 - `A2SRemoteEvent#send(arg: TArg): void`
 - `class A2OCRemoteEvent<TArg = undefined> extends PERemoteEvent<CustomRemoteEventBase<{ sender?: Player; arg: TArg }, { target: Player; arg: TArg }>>`
 - `readonly A2OCRemoteEvent#invoked: ArgsSignal<[arg: TArg, sender?: Player | undefined]>`
 - `new A2OCRemoteEvent<TArg = undefined>(name: RemoteName, eventType: CreatableRemoteEvents)`
 - `A2OCRemoteEvent#send(target: Player, arg: TArg): void`
+- `A2OCRemoteEvent#addRelayCheck(check: (sender: Player, target: Player, arg: unknown) => boolean): this`
+
+### `engine/shared/event/RemoteCodec.ts`
+
+Writes a remote argument into a buffer plus a list of the Instances it holds, and reads it back. A `t` checker given as the schema drops object field names; `Quantize` sends listed Vector3 arrays as 16-bit offsets. `decode` throws on anything malformed.
+
+- `type RemoteCodec.Quantize`
+- `class RemoteCodec.Writer`
+- `RemoteCodec.Writer#size(): number`
+- `RemoteCodec.Writer#instanceCount(): number`
+- `RemoteCodec.Writer#isEmpty(): boolean`
+- `RemoteCodec.Writer#mark(): LuaTuple<[position: number, instances: number]>`
+- `RemoteCodec.Writer#rollback(position: number, instances: number): void`
+- `RemoteCodec.Writer#take(): { readonly data: buffer; readonly refs: Instance[]; }`
+- `RemoteCodec.Writer#u8(value: number): void`
+- `RemoteCodec.Writer#u16(value: number): void`
+- `RemoteCodec.Writer#i16(value: number): void`
+- `RemoteCodec.Writer#i32(value: number): void`
+- `RemoteCodec.Writer#f32(value: number): void`
+- `RemoteCodec.Writer#f64(value: number): void`
+- `RemoteCodec.Writer#varint(value: number): void`
+- `RemoteCodec.Writer#string(value: string): void`
+- `RemoteCodec.Writer#bytes(value: buffer): void`
+- `RemoteCodec.Writer#instance(value: Instance): void`
+- `class RemoteCodec.Reader`
+- `new RemoteCodec.Reader(data: buffer, refs: readonly (Instance | undefined)[])`
+- `RemoteCodec.Reader#atEnd(): boolean`
+- `RemoteCodec.Reader#remaining(): number`
+- `RemoteCodec.Reader#u8(): number`
+- `RemoteCodec.Reader#u16(): number`
+- `RemoteCodec.Reader#i16(): number`
+- `RemoteCodec.Reader#i32(): number`
+- `RemoteCodec.Reader#f32(): number`
+- `RemoteCodec.Reader#f64(): number`
+- `RemoteCodec.Reader#varint(): number`
+- `RemoteCodec.Reader#count(): number`
+- `RemoteCodec.Reader#string(): string`
+- `RemoteCodec.Reader#bytes(): buffer`
+- `RemoteCodec.Reader#instance(): Instance | undefined`
+- `RemoteCodec.write(w: Writer, value: unknown, schema?: t.Type<unknown>, quantize?: Quantize, depth?: number): void`
+- `RemoteCodec.read(r: Reader, schema?: t.Type<unknown>, depth?: number): unknown`
+- `RemoteCodec.encode(value: unknown, schema?: t.Type<unknown>, quantize?: Quantize): { readonly data: buffer; readonly refs: Instance[]; }`
+- `RemoteCodec.decode(data: buffer, refs: readonly (Instance | undefined)[], schema?: t.Type<unknown>): unknown`
 
 ### `engine/shared/event/Signal.ts`
 
@@ -736,10 +799,13 @@ Every `Enum.KeyCode` by name, type guards for keyboard, gamepad and D-pad key na
 
 ### `engine/shared/fixes/Lock.ts`
 
-A mutex whose `execute` yields until no other call holds it, then runs the function.
+A mutex whose `execute` yields until no other call holds it, then runs the function. `KeyedLock` keeps one per key (a slot, a player), dropping each once nothing holds or waits for it. Neither is re-entrant: a function that calls `execute` again for a key it already holds waits forever.
 
 - `class Lock`
 - `Lock#execute<T>(func: () => T): T`
+- `class KeyedLock<K extends defined>`
+- `KeyedLock#execute<T>(key: K, func: () => T): T`
+- `KeyedLock#isIdle(): boolean`
 
 ### `engine/shared/fixes/MathUtils.ts`
 
@@ -803,17 +869,21 @@ Per-axis `apply`, `with` and smallest/largest-axis methods on `Vector3`, and `ap
 
 ### `engine/shared/fixes/String.propmacro.ts`
 
-`contains`, `startsWith`, `trim` and full-Unicode case conversion on strings, plus `Strings` formatters for values, numbers, durations and large numbers, a `30m`/`1d`/`1w2d` duration parser, and rich-text sanitising.
+`contains`, `startsWith`, `trim` and full-Unicode case conversion on strings, plus `Strings` formatters for values, numbers, durations and large numbers, a `30m`/`1d`/`1w2d` duration parser, rich-text sanitising, a byte cut that never splits a UTF-8 character, and `""` as unset for config values.
 
 - `Strings.pretty(value: unknown): string`
 - `Strings.prettyNumber(value: number, step: number | undefined): string`
 - `Strings.sanitizeRichText(s: string): string`
 - `Strings.prettySecondsAgo(seconds: number): string`
 - `Strings.prettyTime(seconds: number): string`
+- `Strings.clockTime(seconds: number): string`
+- `Strings.stopwatchTime(seconds: number): string`
 - `Strings.parseDuration(input: string): number | undefined`
 - `Strings.prettyKMT(num: number): string`
 - `Strings.prettyKMB(num: number): string`
 - `Strings.commaSeparated(num: number): string`
+- `Strings.utf8SafeEnd(s: string, at: number): number`
+- `Strings.nonEmpty(value: string | undefined): string | undefined`
 - `String#contains(search: string): boolean`
 - `String#startsWith(search: string): boolean`
 - `String#trim(): string`
@@ -836,11 +906,12 @@ The repo's runtime type checker: primitive and composite checkers, `typeCheck`/`
 
 - `type t.Infer<T extends Type<unknown>>`
 - `interface t.Type<T, TAdditional = unknown>`
+- `type t.TypeShape`
 - `interface t.Interface<T>`
 - `t.newResult(): TypeCheckResult`
 - `t.typeCheck<T>(value: unknown, vtype: RealT.Type<T>, result?: TypeCheckResult): value is T`
 - `t.typeCheckWithThrow<T>(value: unknown, vtype: RealT.Type<T>): asserts value is T`
-- `t.custom<T, TAdditional>(t: RealT.Type<T>["func"], additional?: TAdditional): RealT.Type<T, TAdditional>`
+- `t.custom<T, TAdditional>(t: RealT.Type<T>["func"], additional?: TAdditional, shape?: RealT.TypeShape): RealT.Type<T, TAdditional>`
 - `t.type<K extends keyof CheckableTypes>(name: K): RealT.Type<CheckableTypes[K]>`
 - `t.enum<T extends EnumItem>(enumObject: Enum & { GetEnumItems(): Array<T>; }): RealT.Type<T>`
 - `t.any: RealT.Type<unknown, unknown>`
@@ -901,6 +972,15 @@ The game's palette (accent shades and backgrounds) and the nine base colours wit
 - `Colors.toInt(color: Color3): number`
 - `Colors.lightenPressed(color: Color3): Color3`
 
+### `shared/utils/AssetUtils.ts`
+
+Asset ids as players type them, turned into a number before they reach other players: `idOf` accepts digits, bare or after `rbxassetid://`, and returns undefined for anything else; `tId` is the matching validator for a synchronizer payload.
+
+- `AssetUtils.idOf(value: string | number | undefined): number | undefined`
+- `AssetUtils.idInLink(link: string): number | undefined`
+- `AssetUtils.uri(id: number): string`
+- `const AssetUtils.tId: RealT.Type<number, unknown>`
+
 ### `shared/utils/Expression.ts`
 
 Evaluates an arithmetic expression typed into a value box, with implicit multiplication, returning undefined when it is malformed or not finite.
@@ -960,6 +1040,7 @@ The sandboxed environment for player-written maths in the Function block and `Ma
 - `FunctionEnvironment.baseEnv.tau: number`
 - `FunctionEnvironment.baseEnv.noise(x: number, y?: number, z?: number): number`
 - `FunctionEnvironment.baseEnv.clamp(n: number, min: number, max: number): number`
+- `FunctionEnvironment.findForbidden(formula: string): string | undefined`
 - `FunctionEnvironment.createSafeEnv(): {}`
 
 ### `shared/utils/ImplicitMultiplication.ts`
@@ -967,6 +1048,17 @@ The sandboxed environment for player-written maths in the Function block and `Ma
 Inserts the multiplication signs the Function block's Luau grammar needs but a player writing maths leaves out (`2a`, `3(a+b)`, `ab`).
 
 - `ImplicitMultiplication.expand(expression: string, reserved: { readonly [name: string]: unknown; }): string`
+
+### `shared/utils/PartGeometry.ts`
+
+The corners of box, wedge and corner-wedge parts, alone or across a block's visible parts (collision boxes skipped), and the corner nearest a point, for snapping.
+
+- `PartGeometry.isShapePart(instance: Instance): instance is BasePart`
+- `PartGeometry.localCorners(part: BasePart): readonly Vector3[] | undefined`
+- `PartGeometry.edges(part: BasePart): (readonly [Vector3, Vector3])[]`
+- `PartGeometry.snapPoints(part: BasePart): Vector3[]`
+- `PartGeometry.blockSnapPoints(part: BasePart): Vector3[]`
+- `PartGeometry.nearestSnapPoint(part: BasePart, position: Vector3): { readonly part: BasePart; readonly position: Vector3; } | undefined`
 
 ### `shared/utils/PartUtils.ts`
 
@@ -976,16 +1068,54 @@ Bulk changes to a model's descendants (material, colour, transparency, ghosting)
 - `PartUtils.switchDescendantsMaterial(model: Instance, material: Enum.Material): void`
 - `PartUtils.switchDescendantsColor(model: Instance, color: Color3): void`
 - `PartUtils.switchDescendantsTransparency(model: Instance, transparency: number): void`
+- `PartUtils.bulkMove(parts: BasePart[], move: CFrame): void`
 - `PartUtils.pinAssemblyVelocity(part: BasePart): void`
 - `PartUtils.unpinAssemblyVelocity(part: Instance | undefined): void`
 - `PartUtils.BreakJoints(part: BasePart): void`
 - `PartUtils.applyToAllDescendantsOfType<T extends InstancesKeys>(typeName: T, parent: Instance, callback: (instance: Instances[T]) => void): void`
 
+### `shared/utils/PolygonGeometry.ts`
+
+Splitting a flat 2D outline into triangles (ear clipping, concave outlines included) or, when every edge runs along an axis, into as few rectangles as a strip sweep finds.
+
+- `type Rectangle`
+- `PolygonGeometry.crossesItself(coords: readonly Vector2[]): boolean`
+- `PolygonGeometry.rectangles(coords: readonly Vector2[], tolerance?: number): Rectangle[] | undefined`
+- `PolygonGeometry.subtractRectangles(rectangle: Rectangle, holes: readonly Rectangle[], tolerance?: number): Rectangle[]`
+- `PolygonGeometry.earClip(coords: readonly Vector2[]): [number, number, number][] | undefined`
+
+### `shared/utils/ShapeGeometry.ts`
+
+The Shape tool's maths: splits a triangle into wedges, builds the blocks between points, and reads the points back from placed blocks. Also the plane through points, a segment's closest point, and the mark kept in a block's `customData`.
+
+- `type ShapeAlignment`
+- `interface PlatePiece`
+- `interface TriangleSplit`
+- `type ShapeMark`
+- `type ShapePoints`
+- `const ShapeGeometry.markKey: "shape"`
+- `ShapeGeometry.alignOffset(alignment: ShapeAlignment): 0 | 1 | -1`
+- `ShapeGeometry.splitTriangle(v1: Vector3, v2: Vector3, v3: Vector3, thickness: number, alignment: ShapeAlignment, manualWinding: boolean, cameraPos: Vector3, flippedNormal: boolean): TriangleSplit[]`
+- `ShapeGeometry.bestSplit(splits: readonly TriangleSplit[]): TriangleSplit | undefined`
+- `ShapeGeometry.markOf(kind: ShapeMark["kind"], piece: PlatePiece, offset: Vector3 | undefined): ShapeMark | undefined`
+- `ShapeGeometry.readMark(customData: unknown): ShapeMark | undefined`
+- `ShapeGeometry.reflectCustomData<T>(customData: T, behaviour: BlockMirrorBehaviour): T`
+- `ShapeGeometry.pointsOfWedge(piece: PlatePiece, side: ShapeMark["side"]): ShapePoints`
+- `ShapeGeometry.pointsOfPair(a: PlatePiece, sideA: ShapeMark["side"], b: PlatePiece, sideB: ShapeMark["side"]): ShapePoints | undefined`
+- `ShapeGeometry.pointsOfQuad({ cframe, size }: PlatePiece, side: ShapeMark["side"]): ShapePoints`
+- `ShapeGeometry.pointsOfLine({ cframe, size }: PlatePiece, side: ShapeMark["side"]): ShapePoints`
+- `ShapeGeometry.fitPlane(points: readonly Vector3[]): Vector3 | undefined`
+- `ShapeGeometry.edgesOf({ kind, points }: ShapePoints): readonly (readonly [Vector3, Vector3])[]`
+- `ShapeGeometry.closestOnSegment(point: Vector3, [from, to]: readonly [Vector3, Vector3]): Vector3`
+- `ShapeGeometry.isSamePoint(a: Vector3, b: Vector3): boolean`
+- `type ShapeGeometry.Built`
+- `ShapeGeometry.build(shape: ShapePoints): Built[] | undefined`
+
 ### `shared/utils/TagUtils.ts`
 
 The instance tag names the game uses, and a check for whether a tag is one of them.
 
-- `const TagUtils.allTags: { readonly ANCHORED: "ANCHORED"; readonly IMPACT_STRONG: "ImpactStrong"; readonly IMPACT_UNBREAKABLE: "ImpactProof"; readonly FIREPROOF_MATERIAL: "fireproof"; readonly LAVAPROOF_MATERIAL: "LAVAPROOF"; readonly OBSTACLEPROOF_MATERIAL: "OBSTACLEPROOF"; readonly TRANSPARENT_MATERIAL: "TRANSPARENT"; readonly STATIC_MATERIAL: "STATIC_MATERIAL"; readonly STATIC_COLOR: "STATIC_COLOR"; readonly PLAYER_LOADED: "Loaded"; readonly GAME_LOADED: "GameLoaded"; readonly BLOCK_UNSCALABLE: "UNSCALABLE"; readonly BLOCK_NONCOLLIDABLE: "NONCOLLIDABLE"; readonly SPECIAL_RADARVIEW: "RADARVIEW"; readonly MIRROR_REFLECTIVE: "Mirror_Reflective"; }`
+- `const TagUtils.allTags: object with 17 keys`
 - `TagUtils.isASystemTag(tag: string): boolean`
 
 ### `shared/utils/VectorUtils.ts`

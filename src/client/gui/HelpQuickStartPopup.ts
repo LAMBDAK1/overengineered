@@ -1,8 +1,4 @@
-import { HelpBuilding } from "client/gui/help/HelpBuilding";
-import { HelpEditing } from "client/gui/help/HelpEditing";
-import { HelpGettingStarted } from "client/gui/help/HelpGettingStarted";
-import { HelpRiding } from "client/gui/help/HelpRiding";
-import { HelpSaving } from "client/gui/help/HelpSaving";
+import { HelpBuilding, HelpEditingTool, HelpGettingStarted } from "client/gui/help/HelpGuides";
 import { HelpPages } from "client/gui/HelpPopup";
 import { ButtonControl } from "engine/client/gui/Button";
 import { Control } from "engine/client/gui/Control";
@@ -22,6 +18,7 @@ export class HelpQuickStartPopup extends Control<HelpPopupDefinition> {
 		super(gui);
 
 		gui.Heading.TitleLabel.Text = "QUICK START";
+		gui.Heading.SearchTextBox.Visible = false;
 		gui.Content.Sidebar.Visible = false;
 		gui.Content.Page.Size = UDim2.fromScale(1, 1);
 
@@ -30,9 +27,7 @@ export class HelpQuickStartPopup extends Control<HelpPopupDefinition> {
 
 			pages.addSection(HelpGettingStarted);
 			pages.addSection(HelpBuilding);
-			pages.addSection(HelpEditing);
-			pages.addSection(HelpRiding);
-			pages.addSection(HelpSaving);
+			pages.addSection(HelpEditingTool);
 
 			pages.setFinish("ALL HELP →", () => {
 				this.destroy();
@@ -40,6 +35,7 @@ export class HelpQuickStartPopup extends Control<HelpPopupDefinition> {
 			});
 
 			this.parent(new ButtonControl(gui.Heading.CloseButton, () => this.destroy()));
+			this.event.focusOnGamepad(gui.Heading.CloseButton);
 			pages.open(0, 0);
 		});
 	}

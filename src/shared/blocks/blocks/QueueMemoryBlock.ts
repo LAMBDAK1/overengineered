@@ -107,11 +107,43 @@ class Logic extends BlockLogic<typeof definition> {
 	}
 }
 
+const page = BlockCreation.page((article) => {
+	article.addPage("Enqueue and Dequeue");
+	{
+		article.addHeader("First in, first out");
+		article.addBody(
+			"When <b>Enqueue</b> turns on, <b>Input</b> is added to the back. While <b>Enqueue</b> stays on, every change to <b>Input</b> adds it again.",
+		);
+		article.addBody(
+			"When <b>Dequeue</b> turns on, the oldest value is taken out and shown on <b>Output</b>. Turn <b>Dequeue</b> off and on again to take the next one.",
+		);
+		article.addBody("<b>Output</b> keeps the last value taken out until the next <b>Dequeue</b> or <b>Clear</b>.");
+	}
+	article.addPage("Limits");
+	{
+		article.addHeader("Size, Clear and burning");
+		article.addBody(
+			`<b>Size</b> is the number of values held. The queue holds at most ${size} values. Adding more burns the block.`,
+		);
+		article.addBody("Dequeuing when the queue is empty also burns the block.");
+		article.addBody(
+			"When <b>Clear</b> turns on, everything is erased and <b>Output</b> has no value (AVAILABLELATER). In one logic tick, <b>Dequeue</b> happens first, then <b>Enqueue</b>, then <b>Clear</b>.",
+		);
+	}
+	article.addPage("Entering ride mode");
+	{
+		article.addHeader("Starting empty");
+		article.addBody("Each time you enter ride mode, the queue is empty and <b>Output</b> has no value.");
+		article.addBody("<b>Input</b> needs a wire or a configured value, or <b>Enqueue</b> adds nothing.");
+	}
+});
+
 export const QueueMemoryBlock = {
 	...BlockCreation.defaults,
 	id: "queuememory",
 	displayName: "Queue",
-	description: `Works like Stack, except values come out the bottom. Allows to store up to ${size + 1} values`,
+	description: `Like Stack, but values come out the bottom. Holds up to ${size} values`,
+	page,
 
 	logic: { definition, ctor: Logic },
 } as const satisfies BlockBuilder;

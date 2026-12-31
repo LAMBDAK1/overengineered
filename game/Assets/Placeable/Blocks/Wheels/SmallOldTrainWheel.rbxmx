@@ -11,7 +11,7 @@
       <token name="LevelOfDetail">0</token>
       <CoordinateFrame name="ModelMeshCFrame">
         <X>0</X>
-        <Y>0</Y>
+        <Y>48</Y>
         <Z>0</Z>
         <R00>1</R00>
         <R01>0</R01>
@@ -37,8 +37,9 @@
       <BinaryString name="SerializedOverrides">
       </BinaryString>
       <SharedString name="SlimHash">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
+      <SharedString name="SlimNormalizationData">rxNJufX5oaagQE3qNtzJSQ==</SharedString>
       <int64 name="SourceAssetId">-1</int64>
-      <BinaryString name="Tags"></BinaryString>
+      <BinaryString name="Tags">UmFpbFdoZWVs</BinaryString>
       <OptionalCoordinateFrame name="WorldPivotData">
       </OptionalCoordinateFrame>
     </Properties>
@@ -78,7 +79,7 @@
           <token name="BottomSurfaceInput">0</token>
           <CoordinateFrame name="CFrame">
             <X>115.7</X>
-            <Y>-16379.272</Y>
+            <Y>-16331.272</Y>
             <Z>24.8</Z>
             <R00>0</R00>
             <R01>0</R01>
@@ -181,7 +182,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>115.700005</X>
-          <Y>-16379.266</Y>
+          <Y>-16331.266</Y>
           <Z>24.799986</Z>
           <R00>0</R00>
           <R01>0</R01>
@@ -353,7 +354,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>115.70009</X>
-          <Y>-16379.266</Y>
+          <Y>-16331.266</Y>
           <Z>24.799482</Z>
           <R00>0</R00>
           <R01>0</R01>
@@ -524,7 +525,7 @@
         <token name="BottomSurfaceInput">0</token>
         <CoordinateFrame name="CFrame">
           <X>115.7</X>
-          <Y>-16379.271</Y>
+          <Y>-16331.271</Y>
           <Z>24.8</Z>
           <R00>1</R00>
           <R01>0</R01>

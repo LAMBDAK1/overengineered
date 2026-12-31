@@ -26,7 +26,7 @@ const definition = {
 		},
 		tickBased: {
 			displayName: "Delaying in ticks",
-			tooltip: "Controls whether the duration is measued in ticks (true) or seconds (false)",
+			tooltip: "Measures the duration in ticks when true, in seconds when false",
 			types: {
 				bool: {
 					config: true,
@@ -63,16 +63,38 @@ class Logic extends InstanceBlockLogic<typeof definition> {
 				}
 			}
 			const aboveTime = goalTime - time() > 0;
-			this.output.result.set("bool", --lenLeft > 0 || aboveTime);
+			this.output.result.set("bool", lenLeft-- > 0 || aboveTime);
 		});
 	}
 }
+
+const page = BlockCreation.page((article) => {
+	article.addPage("Extending");
+	{
+		article.addHeader("Make a short pulse longer");
+		article.addBody(
+			"When <b>Input</b> is true, <b>Extended impulse</b> is true. Each logic tick that <b>Input</b> is true starts the count again from <b>New impulse length</b>. <b>Extended impulse</b> turns false once the count runs out.",
+		);
+		article.addBody("Before <b>Input</b> first turns true, <b>Extended impulse</b> is false.");
+	}
+	article.addPage("Ticks or seconds");
+	{
+		article.addHeader("Delaying in ticks");
+		article.addBody(
+			"New impulse length is counted in logic ticks. A logic tick happens once every frame. Turn off Delaying in ticks to count seconds instead.",
+		);
+		article.addBody(
+			"In seconds, Extended impulse stays true until New impulse length seconds have passed since Input was last true.",
+		);
+	}
+});
 
 export const ImpulseExtenderBlock = {
 	...BlockCreation.defaults,
 	id: "impulseextender",
 	displayName: "Impulse Extender",
 	description: "Extends pulse to specified amount of ticks or seconds.",
+	page,
 
 	modelSource: {
 		model: BlockCreation.Model.fAutoCreated("GenericLogicBlockPrefab", "ImpExt"),

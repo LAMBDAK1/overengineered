@@ -7,10 +7,13 @@
 *.lock
 sourcemap.json
 *.rbxl
+# a local snapshot of the new map, serialized from its own Studio place
+/local/
 /.luaurc
 /.vscode/tasks.json
 .env
 .studioconfig.json
+.studiotest.json
 settings.local.json
 .dev.log
 .eslintcache

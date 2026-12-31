@@ -1,4 +1,5 @@
 import { TweenService } from "@rbxts/services";
+import { GameMaterials } from "engine/shared/data/Materials";
 import { Objects } from "engine/shared/fixes/Objects";
 import { t } from "engine/shared/t";
 import { InstanceBlockLogic as InstanceBlockLogic } from "shared/blockLogic/BlockLogic";
@@ -9,7 +10,7 @@ import { RemoteEvents } from "shared/RemoteEvents";
 import type { BlockLogicFullBothDefinitions, InstanceBlockLogicArgs } from "shared/blockLogic/BlockLogic";
 import type { BlockBuildersWithoutIdAndDefaults } from "shared/blocks/Block";
 
-const servoDefinition = {
+export const servoDefinition = {
 	inputOrder: [
 		"speed",
 		"angle",
@@ -24,8 +25,7 @@ const servoDefinition = {
 	input: {
 		speed: {
 			displayName: "Angular Speed",
-			tooltip:
-				"Specifies the speed of the servo motor in radians per second. It feels different when working with the infinite torque version.",
+			tooltip: "Turning speed. Feels different with infinite torque.",
 			unit: "radians/second",
 			types: {
 				number: {
@@ -75,7 +75,7 @@ const servoDefinition = {
 		},
 		clutch_release: {
 			displayName: "Clutch release",
-			tooltip: "Allows you to disable the speed controller. Not compatible with infinite torque version.",
+			tooltip: "Lets the servo turn freely. Does not work with infinite torque.",
 			types: {
 				bool: {
 					config: false,
@@ -94,7 +94,7 @@ const servoDefinition = {
 		},
 		cframe: {
 			displayName: "Infinite torque",
-			tooltip: "Not compatible with aircraft control surfaces when using realistic aerodynamics.",
+			tooltip: "Makes no lift on control surfaces with realistic aerodynamics.",
 			types: {
 				bool: {
 					config: false,
@@ -104,8 +104,7 @@ const servoDefinition = {
 		},
 		stiffness: {
 			displayName: "Responsiveness",
-			tooltip:
-				"Specifies the sharpness of the servo motor in reaching the Target Angle. Does not affect the operation of infinite torque version.",
+			tooltip: "How sharply it reaches Target Angle. No effect on infinite torque.",
 			types: {
 				number: {
 					config: 45,
@@ -121,8 +120,7 @@ const servoDefinition = {
 		},
 		max_torque: {
 			displayName: "Max Torque",
-			tooltip:
-				"Specifies the maximum torque of the servo motor. Does not affect the operation of infinite torque version.",
+			tooltip: "The most torque the servo can use. No effect on infinite torque.",
 			types: {
 				number: {
 					config: 200,
@@ -130,7 +128,7 @@ const servoDefinition = {
 						showAsSlider: true,
 						max: 600,
 						min: 0,
-						step: 0.001,
+						step: 0.0001,
 					},
 				},
 			},
@@ -202,6 +200,12 @@ type CFrameUpdateData = t.Infer<typeof updateEventType>;
 
 const activeTweens = new Map<Weld, Tween>();
 const cframe_update = ({ block, angle, currentCFrame, speed }: CFrameUpdateData) => {
+	// breaking the block destroys its joints and later its parts, while updates are still on the way
+	const base = block.FindFirstChild("Base");
+	if (!base?.FindFirstChild("Weld") || !base.FindFirstChild("HingeConstraint") || !block.FindFirstChild("Attach")) {
+		return;
+	}
+
 	if (!block.Base.Weld.Enabled) {
 		block.Base.Weld.Enabled = true;
 
@@ -292,12 +296,24 @@ class Logic extends InstanceBlockLogic<typeof servoDefinition, ServoMotorModel> 
 
 		let infiniteTorque = false;
 
+		const material = GameMaterials.get(BlockManager.manager.material.get(this.instance));
+		const painted = material.physics;
 		this.instance.GetDescendants().forEach((desc) => {
 			if (!desc.IsA("BasePart")) return;
 
-			const materialPhysProp = new PhysicalProperties(desc.Material);
-			const newPhysProp = new PhysicalProperties(materialPhysProp.Density, materialPhysProp.Friction, 0);
-			desc.CustomPhysicalProperties = newPhysProp;
+			if (desc.Material === material.engine) {
+				desc.CustomPhysicalProperties = new PhysicalProperties(
+					painted.density,
+					painted.friction,
+					0,
+					painted.frictionWeight,
+					painted.elasticityWeight,
+				);
+				return;
+			}
+
+			const own = new PhysicalProperties(desc.Material);
+			desc.CustomPhysicalProperties = new PhysicalProperties(own.Density, own.Friction, 0);
 		});
 
 		this.onkFirstInputs(["cframe"], ({ cframe }) => {
@@ -388,11 +404,61 @@ class Logic extends InstanceBlockLogic<typeof servoDefinition, ServoMotorModel> 
 	}
 }
 
+const servoPage = BlockCreation.page(
+	(article) => {
+		article.addPage("Turning to an angle");
+		{
+			article.addHeader("Target Angle");
+			article.addBody(
+				"<b>Target Angle</b> is the angle the servo turns to, in degrees. Values past 180 wrap around, so 270 is the same as -90.",
+			);
+			article.addBody(
+				`<b>Angular Speed</b> is how fast it turns there, in radians per second, up to ${servoDefinition.input.speed.types.number.clamp.max}.`,
+			);
+			article.addBody(
+				"<b>Max Torque</b> is the most torque it uses. <b>Responsiveness</b> is how sharply it reaches the angle. Scaling the servo up raises its torque.",
+			);
+			article.addBody("<b>Clutch release</b> stops the servo driving, so it swings freely.");
+			article.addBody("<b>Encoder</b> gives the servo's current angle in degrees.");
+		}
+		article.addPage("Angle limits");
+		{
+			article.addHeader("Angles Limited");
+			article.addBody(
+				"With <b>Angles Limited</b> on, Target Angle stays between <b>Lower Angle</b> and <b>Upper Angle</b>. Without Infinite torque, the servo cannot be pushed past them either.",
+			);
+			article.addBody("If Lower Angle is above Upper Angle, the servo burns.");
+		}
+		article.addPage("Infinite torque");
+		{
+			article.addHeader("Turning at an exact speed");
+			article.addBody(
+				"With <b>Infinite torque</b> on, the servo turns to Target Angle at a steady speed whatever is attached. Max Torque and Responsiveness do nothing.",
+			);
+			article.addBody(
+				"In this mode Angular Speed is capped at 20 radians per second, and at 0 the servo jumps straight to the angle.",
+			);
+			article.addBody("Turning on Clutch release while Infinite torque is on burns the servo.");
+		}
+		article.addPage("Breaking");
+		{
+			article.addHeader("Breaking distance");
+			article.addBody(
+				"Without Infinite torque, the servo breaks if its two halves are forced more than 3 studs apart. Scaling its height scales that distance.",
+			);
+		}
+	},
+	{ family: "Servos" },
+);
+
 const list: BlockBuildersWithoutIdAndDefaults = {
 	servomotorblock: {
+		lagWeight: 1,
 		limitFamily: "hinge",
+		heat: { kind: "rotor", part: "Attach", generation: 0.03, max: 0.3 },
 		displayName: "Servo",
 		description: "Turns to the configured angle",
+		page: servoPage,
 		logic: {
 			definition: servoDefinition,
 			ctor: class extends Logic {
@@ -404,9 +470,12 @@ const list: BlockBuildersWithoutIdAndDefaults = {
 		},
 	},
 	sidewaysservo: {
+		lagWeight: 1,
 		limitFamily: "hinge",
+		heat: { kind: "rotor", part: "Attach", generation: 0.03, max: 0.3 },
 		displayName: "Sideways servo",
 		description: "Servo but sideways and with some degree of freedom",
+		page: servoPage,
 		logic: {
 			definition: sidewaysServoDefinition,
 			ctor: class extends Logic {
